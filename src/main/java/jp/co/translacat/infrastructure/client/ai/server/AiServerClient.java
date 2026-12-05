@@ -1,0 +1,186 @@
+package jp.co.translacat.infrastructure.client.ai.server;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryRegistry;
+import jp.co.translacat.domain.accountbook.analysis.dto.SpendingAnalysisDtos;
+import jp.co.translacat.global.exception.AiServerCommunicationException;
+import jp.co.translacat.global.exception.BusinessException;
+import jp.co.translacat.infrastructure.client.ai.server.dto.AiReceiptAnalysisOptions;
+import jp.co.translacat.infrastructure.client.ai.server.dto.AiReceiptAnalysisResponse;
+import jp.co.translacat.infrastructure.client.ai.server.dto.AiReceiptRuntimeIdentity;
+import jp.co.translacat.domain.accountbook.common.AccountBookModel;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
+
+import java.time.Duration;
+
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.MultipartBodyBuilder;
+import org.springframework.stereotype.Component;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.*;
+
+@Slf4j
+@Component
+
+public class AiServerClient implements AccountBookModel {
+    private final RestClient client;
+    private final ObjectMapper objectMapper;
+    private final Retry receiptRetry;
+    private final CircuitBreaker receiptCircuit;
+
+    @Value("${ai-server.url}") private String aiServerUrl;
+
+    @Value("${ai-server.api-key}") private String apiKey;
+
+    @Value("${receipt-runtime.expected-run-id:}") private String expectedReceiptRunId;
+
+    @Value("${receipt-runtime.expected-source-fingerprint:}") private String expectedReceiptSourceFingerprint;
+
+    /** AI の既存経路に、サービスキーと上限付き HTTP タイムアウトを適用する。 */
+    public AiServerClient(ObjectMapper objectMapper, RetryRegistry retries, CircuitBreakerRegistry circuits,
+             @Value("${ai-server.api-key}") String apiKey) {
+        if (apiKey.isBlank()) {
+            throw new IllegalArgumentException("AI API key is required");
+        }
+        this.objectMapper = objectMapper;
+        receiptRetry = retries.retry("accountBookReceiptOcr");
+        receiptCircuit = circuits.circuitBreaker("accountBookReceiptOcr");
+        var transport = new SimpleClientHttpRequestFactory();
+        transport.setConnectTimeout(Duration.ofSeconds(10));
+        transport.setReadTimeout(Duration.ofSeconds(60));
+        this.client = RestClient.builder().requestFactory(transport).defaultHeader("X-API-KEY", apiKey).build();
+    }
+
+    @Override
+    public SpendingAnalysisDtos.AiResponse callSpendingAnalysis(SpendingAnalysisDtos.AiRequest request) {
+        // 두 단계 의미 검토의 대기 예산은 이 기능에만 적용한다. 재시도는 하지 않는다.
+        long started = System.nanoTime();
+        String phase = "BUILD_REQUEST";
+        int upstreamStatus = 0;
+        try {
+            var client = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(10)).build();
+            var message =
+                    java.net.http.HttpRequest
+                            .newBuilder(java.net.URI.create(aiServerUrl + "/api/v1/account-book/spending-analysis"))
+                            .timeout(java.time.Duration.ofSeconds(250))
+                            .header("Content-Type", "application/json")
+                            .header("X-API-KEY", apiKey)
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                                    objectMapper.writeValueAsString(request)))
+                            .build();
+            phase = "SEND_REQUEST";
+            var response = client.send(message, java.net.http.HttpResponse.BodyHandlers.ofString());
+            upstreamStatus = response.statusCode();
+            phase = "CHECK_RESPONSE";
+            if (response.statusCode() != 200 || response.body().length() > 1_000_000) {
+                throw new IllegalStateException("Spending analysis response is unavailable");
+            }
+            phase = "DECODE_RESPONSE";
+            return objectMapper.readValue(response.body(), SpendingAnalysisDtos.AiResponse.class);
+        } catch (InterruptedException error) {
+            logSpendingAnalysisFailure(phase, upstreamStatus, started, error);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Spending analysis was interrupted");
+        } catch (java.io.IOException error) {
+            logSpendingAnalysisFailure(phase, upstreamStatus, started, error);
+            throw new IllegalStateException("Spending analysis communication failed");
+        } catch (RuntimeException error) {
+            logSpendingAnalysisFailure(phase, upstreamStatus, started, error);
+            throw error;
+        }
+    }
+
+    private static void logSpendingAnalysisFailure(String phase, int status, long started, Exception error) {
+        // 키·URL·본문·예외 메시지·stacktrace 대신 고정 경계와 클래스명만 남긴다.
+        String causeType = error.getCause() == null ? "NONE" : error.getCause().getClass().getSimpleName();
+        log.warn("Spending analysis failed: phase={}, upstreamStatus={}, elapsedMs={}, exceptionType={}, causeType={}",
+                phase, status, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+                error.getClass().getSimpleName(), causeType);
+    }
+
+    public AiReceiptAnalysisResponse callReceiptAnalysis(MultipartFile file, AiReceiptAnalysisOptions options) {
+        String url = aiServerUrl + "/api/v1/account-book/receipts/analyze";
+        String traceId = UUID.randomUUID().toString();
+        AiReceiptRuntimeIdentity preflight = callReceiptRuntimeIdentity();
+        assertExpectedReceiptRuntime(preflight);
+
+        MultipartBodyBuilder builder = new MultipartBodyBuilder();
+        builder.part("file", file.getResource()).filename(file.getOriginalFilename());
+        builder.part("trace_id", traceId).contentType(MediaType.TEXT_PLAIN);
+
+        if (options != null) {
+            builder.part("options", toJson(options)).contentType(MediaType.TEXT_PLAIN);
+        }
+
+        try {
+            AiReceiptAnalysisResponse response = postReceipt(url, builder);
+            if (response != null && (response.analysisTraceId() == null || response.analysisTraceId().isBlank())) {
+                return new AiReceiptAnalysisResponse(response.receipts(), response.receiptCount(), response.warnings(),
+                        response.ocrEngine(), response.usedAi(), traceId, response.runtimeIdentity());
+            }
+            if (response == null || response.runtimeIdentity() == null
+                    || !sameReceiptRuntime(preflight, response.runtimeIdentity())) {
+                throw new IllegalStateException("Receipt analysis runtime identity changed after preflight.");
+            }
+            return response;
+        } catch (Exception e) {
+            log.error("AI Server receipt analysis failed: type={}", e.getClass().getSimpleName());
+
+            throw new AiServerCommunicationException("AI Server Receipt Analysis Error", e);
+        }
+    }
+
+    // 既存の OCR POST だけに回数上限と待ち時間を適用し、再送でも同じ trace_id を使う。
+    private AiReceiptAnalysisResponse postReceipt(String url, MultipartBodyBuilder builder) {
+        return receiptRetry.executeSupplier(() -> receiptCircuit.executeSupplier(
+                () -> client.post().uri(url).contentType(MediaType.MULTIPART_FORM_DATA)
+                        .body(builder.build()).retrieve().body(AiReceiptAnalysisResponse.class)));
+    }
+
+    @Override
+    public AiReceiptRuntimeIdentity callReceiptRuntimeIdentity() {
+        try {
+            AiReceiptRuntimeIdentity identity =
+                    client.get().uri(aiServerUrl + "/api/v1/account-book/receipts/runtime-identity").retrieve().body(AiReceiptRuntimeIdentity.class);
+            if (identity == null || blank(identity.runId()) || blank(identity.sourceFingerprint()))
+                throw new IllegalStateException("AI receipt runtime identity is incomplete.");
+            return identity;
+        } catch (Exception e) {
+            throw new AiServerCommunicationException("AI Server Receipt Runtime Preflight Error", e);
+        }
+    }
+
+    private void assertExpectedReceiptRuntime(AiReceiptRuntimeIdentity identity) {
+        if (!blank(expectedReceiptRunId) && !expectedReceiptRunId.equals(identity.runId()))
+            throw new IllegalStateException("AI receipt runtime run id does not match the launcher.");
+        if (!blank(expectedReceiptSourceFingerprint)
+                && !expectedReceiptSourceFingerprint.equals(identity.sourceFingerprint()))
+            throw new IllegalStateException("AI receipt runtime source fingerprint does not match the launcher.");
+    }
+
+    private boolean sameReceiptRuntime(AiReceiptRuntimeIdentity before, AiReceiptRuntimeIdentity after) {
+        return before.runId().equals(after.runId()) && before.sourceFingerprint().equals(after.sourceFingerprint())
+                && java.util.Objects.equals(before.processId(), after.processId())
+                && java.util.Objects.equals(before.startedAt(), after.startedAt());
+    }
+
+    private boolean blank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("AI Server 요청 옵션 생성에 실패했습니다.");
+        }
+    }
+}

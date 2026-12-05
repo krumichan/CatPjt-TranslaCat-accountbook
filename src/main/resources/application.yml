@@ -1,0 +1,56 @@
+spring:
+  application:
+    name: translacat-accountbook
+  datasource:
+    url: ${ACCOUNTBOOK_DB_URL}
+    username: ${ACCOUNTBOOK_DB_USERNAME}
+    password: ${ACCOUNTBOOK_DB_PASSWORD}
+    hikari:
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
+server:
+  address: ${ACCOUNTBOOK_BIND_ADDRESS:127.0.0.1}
+  port: ${ACCOUNTBOOK_PORT:8093}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+accountbook:
+  write-enabled: ${ACCOUNTBOOK_WRITE_ENABLED:false}
+  core:
+    url: ${ACCOUNTBOOK_CORE_URL}
+    api-key: ${ACCOUNTBOOK_CORE_API_KEY}
+    deletion-api-key: ${ACCOUNTBOOK_CORE_DELETION_API_KEY:}
+ai-server:
+  url: ${ACCOUNTBOOK_AI_URL}
+  api-key: ${ACCOUNTBOOK_AI_API_KEY}
+exchange-rate:
+  frankfurter:
+    base-url: ${ACCOUNTBOOK_FX_URL}
+resilience4j:
+  retry:
+    instances:
+      receiptExchangeRate:
+        max-attempts: 2
+        wait-duration: 250ms
+        retry-exceptions:
+          - jp.co.translacat.domain.currency.service.RetryableRateUnavailableException
+      accountBookReceiptOcr:
+        max-attempts: 3
+        wait-duration: 3s
+  circuitbreaker:
+    instances:
+      accountBookReceiptOcr:
+        sliding-window-size: 10
+        failure-rate-threshold: 60
+        wait-duration-in-open-state: 10s
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
