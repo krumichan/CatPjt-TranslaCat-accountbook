@@ -33,10 +33,11 @@ public class AccountBookReceiptAnalysisFacade {
     private final AccountBookModel aiServerClient;
     private final ReceiptConversionService conversions;
 
-    /** OCR の要求中は会員と帳簿の削除フェンスを保持し、処理終了後に変更を許可する。 */
+
     /**
      * 帳簿を参照できる利用者のレシート画像を AI サービスへ送り、確認または登録に使うプレビューを返す。
      * 最大 30 件を扱い、未読取や要確認も結果に含める。ここでは取引明細を登録しない。
+     * OCR の要求中は会員と帳簿の削除フェンスを保持し、終了後に後続の変更を許可する。
      */
     @Transactional
     public ReceiptAnalysisResponseDto analyze(Long bookId, Long userId, MultipartFile file, String mode) {
@@ -67,6 +68,8 @@ public class AccountBookReceiptAnalysisFacade {
             results.add(
                     map(item, id, book.getCurrency(), categoryCandidates, options.defaultCategoryCandidates(), bookId));
         }
+
+        // 登録可能件数は個別の金額・換算判定を終えた後に集計する。個別プレビューとログで同じ判定を使う。
         long ready = results.stream()
                              .filter(i
                                      -> "READY".equals(i.status())
@@ -98,6 +101,9 @@ public class AccountBookReceiptAnalysisFacade {
                 ReceiptRuntimeIdentityResponseDto.from(response.runtimeIdentity()));
     }
 
+    /**
+     * 対象帳簿の閲覧を許された利用者にだけ、稼働中の OCR 識別情報を返す。権限がなければ AI へ照会しない。
+     */
     public ReceiptRuntimeIdentityResponseDto runtimeIdentity(Long bookId, Long userId) {
         accountBookAccessService.getAccessibleAccountBook(bookId, userId);
         return ReceiptRuntimeIdentityResponseDto.from(aiServerClient.callReceiptRuntimeIdentity());
@@ -201,6 +207,8 @@ public class AccountBookReceiptAnalysisFacade {
             warnings.add(warning);
             return null;
         }
+
+        // 10 進数として解釈できた場合だけ符号と桁数を確認する。無効値は計算に参加させず警告に残す。
         if ((allowZero ? value.signum() < 0 : value.signum() <= 0)
                 || value.stripTrailingZeros().scale() > 8
                 || (long) value.precision() - value.scale() > 20) {
@@ -210,6 +218,7 @@ public class AccountBookReceiptAnalysisFacade {
         return value;
     }
 
+    // 警告の一覧が欠落した場合は空一覧、存在する場合は null を除いた読み取り用の一覧を返す。
     private List<String> safe(List<String> values) {
         return values == null ? List.of() : values.stream().filter(Objects::nonNull).toList();
     }
