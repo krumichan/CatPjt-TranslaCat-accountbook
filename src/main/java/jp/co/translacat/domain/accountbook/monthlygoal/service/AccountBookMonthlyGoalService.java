@@ -33,11 +33,16 @@ public class AccountBookMonthlyGoalService {
         return accountBookMonthlyGoalRepository.findAllMonthlyGoalsWithExpenseAmount(accountBookId);
     }
 
+    /**
+     * 現在アクセスできる帳簿の年月別目標を保存して返す。
+     * 同じ帳簿・年・月の目標があれば金額を更新し、なければ新しい目標を作る。
+     */
     @Transactional
     public AccountBookMonthlyGoal saveMonthlyGoal(
             Long accountBookId, AccountBookMonthlyGoalRequestDto request, Long userId) {
         AccountBook accountBook = accountBookAccessService.getAccessibleAccountBook(accountBookId, userId);
 
+        // 利用者と帳簿の状態を確認した後、既存の年月キーで照会して既存行を優先する。
         AccountBookMonthlyGoal monthlyGoal =
                 accountBookMonthlyGoalRepository
                         .findByAccountBookIdAndTargetYearAndTargetMonth(accountBookId, request.year(), request.month())
@@ -45,9 +50,8 @@ public class AccountBookMonthlyGoalService {
                             goal.updateGoalAmount(request.goalAmount());
                             return goal;
                         })
-                        .orElseGet(()
-                                           -> AccountBookMonthlyGoal.create(
-                                                   accountBook, request.year(), request.month(), request.goalAmount()));
+                        .orElseGet(() -> AccountBookMonthlyGoal.create(
+                                accountBook, request.year(), request.month(), request.goalAmount()));
 
         return accountBookMonthlyGoalRepository.save(monthlyGoal);
     }

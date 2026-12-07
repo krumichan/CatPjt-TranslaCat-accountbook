@@ -50,12 +50,18 @@ public class ReceiptKeyword extends BaseAuditable {
         return new ReceiptKeyword(currencyCode, ocrLanguage, keywordType, keyword, enabled, displayOrder);
     }
 
+    /**
+     * 管理側で検証した検索語の適用先・種類・文字列を差し替える。
+     * 有効状態は true の場合だけオンにし、並び順の指定がなければ 0 にする。削除状態はこの操作の対象外。
+     */
     public void update(String currencyCode, String ocrLanguage, ReceiptKeywordType keywordType, String keyword,
             Boolean enabled, Integer displayOrder) {
         this.currencyCode = currencyCode;
         this.ocrLanguage = ocrLanguage;
         this.keywordType = keywordType;
         this.keyword = keyword;
+
+        // 任意の表示設定は保存欄の既定値にそろえる。
         this.enabled = Boolean.TRUE.equals(enabled);
         this.displayOrder = displayOrder == null ? 0 : displayOrder;
     }

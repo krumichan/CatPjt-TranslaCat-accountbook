@@ -18,9 +18,14 @@ public class PageableDto {
         this.pageRequest = PageRequest.of(0, Integer.MAX_VALUE);
     }
 
+    /**
+     * 要求したページと並び順から、内部検索用の 0 始まりの PageRequest を組み直す。
+     * ページ分割を使わない場合も並び順は適用し、先頭から最大件数の要求に切り替える。
+     */
     public void setPagination(Pagination pagination) {
         this.pagination = pagination;
 
+        // 画面の 1 始まりのページ番号を検索の 0 始まりへ変換する。ページ分割なしでは入力ページを参照しない。
         if (pagination.isPagingYn()) {
             int pageIndex = Math.max(0, pagination.getPage() - 1);
             this.pageRequest =

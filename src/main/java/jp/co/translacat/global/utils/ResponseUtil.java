@@ -59,7 +59,8 @@ public class ResponseUtil {
      * =============================== */
 
     /**
-     * 단순 메시지 기반 에러 응답
+     * 요청 경로와 예외 종류로 공통 오류 응답 본문을 만든다.
+     * 예외가 없으면 공통 코드가 빈 문자열이며, 디버그 플래그가 켜진 경우에만 예외 추적을 본문에 붙인다.
      */
     public <T> ResponseDto<T> error(int status, String message, Throwable th, boolean debug) {
         String path = ServletRequestUtil.getRequestURI();
@@ -70,7 +71,8 @@ public class ResponseUtil {
     }
 
     /**
-     * 에러코드 포함 에러 응답
+     * 호출자가 정한 오류 코드를 예외 클래스명 대신 사용해 공통 JSON 응답을 만든다.
+     * 현재 요청 경로를 넣고 추적 정보 포함 여부는 디버그 플래그를 따른다.
      */
     public <T> ResponseDto<T> error(int status, String message, String errorCode, Throwable th, boolean debug) {
         String path = ServletRequestUtil.getRequestURI();
@@ -83,7 +85,9 @@ public class ResponseUtil {
      *  PRIVATE CORE
      * =============================== */
 
+    // 응답 봉투의 상태 코드, 본문과 생성 시각을 조립한다. 요청 컨텍스트가 없는 호출은 GUID도 비워 둔다.
     private <T> ResponseDto<T> buildResponse(Integer resultCode, String message, final T body) {
+        // 같은 컨텍스트에서 GUID를 꺼내 응답의 두 값이 서로 다른 요청을 가리키지 않게 한다.
         RequestContextDto contextVo = ServletRequestUtil.getServletRequestContextVo();
         String guid = contextVo != null ? contextVo.getGuid() : null;
 

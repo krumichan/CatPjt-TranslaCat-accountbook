@@ -29,7 +29,9 @@ public class BaseAuditable extends Base {
         this.fillUpdatedBy();
     }
 
+    // 更新監査の識別子を現在の実行主体から取得する。取得に失敗した場合は SYSTEM を設定して保存を続ける。
     private void fillUpdatedBy() {
+        // 監査主体の取得を先に試み、認証のない定期処理も一貫した監査名で保存できるようにする。
         try {
             this.updatedBy = SecurityUtil.getAuditorIdentity();
         } catch (NullPointerException e) {

@@ -27,6 +27,10 @@ public record AccountBookTransactionResponseDto(Long id, Long accountBookId, Acc
         @JsonSerialize(using = DecimalStringSerializer.class) BigDecimal changeAmount, String amountPolicyVersion,
         String amountReason, String amountReviewStatus, String receiptBranchName, String receiptSourceImageId,
         Integer receiptAnalysisRevision, String receiptTransactionTime) {
+    /**
+     * 保存済み取引を応答 DTO に変換する。帳簿額、元通貨、為替見積もり、レシートの根拠を別々の欄に保持する。
+     * 換算や金額の再判定は行わず、登録時に保存されていない情報は null のまま引き継ぐ。
+     */
     public static AccountBookTransactionResponseDto from(AccountBookTransaction transaction) {
         return new AccountBookTransactionResponseDto(transaction.getId(), transaction.getAccountBook().getId(),
                 transaction.getType(), transaction.getTitle(), transaction.getStoreName(), transaction.getCategory(),

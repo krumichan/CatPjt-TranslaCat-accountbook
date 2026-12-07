@@ -23,16 +23,19 @@ import static jp.co.translacat.domain.accountbook.transaction.entity.QAccountBoo
 public class AccountBookRepositoryImpl implements AccountBookRepositoryCustom {
     private final JPAQueryFactory queryFactory;
 
+    /**
+     * 現在有効な会員が見られる帳簿を新しく作成した順に返す。検索語と分類は指定がある場合に適用する。
+     * 収入・支出・残高と取引件数は帳簿単位で集約し、取引のない帳簿も選択に含める。
+     */
     @Override
     public List<AccountBookResponseDto> search(Long userId, AccountBookSearchRequestDto condition) {
+        // 取引種別を分けて金額を集約し、同じ帳簿の集計から残高を作る。
         NumberExpression<BigDecimal> incomeAmountExpression = amountExpression(AccountBookTransactionType.INCOME);
-
         NumberExpression<BigDecimal> expenseAmountExpression = amountExpression(AccountBookTransactionType.EXPENSE);
-
         NumberExpression<BigDecimal> balanceExpression = incomeAmountExpression.subtract(expenseAmountExpression);
-
         NumberExpression<Long> transactionCountExpression = accountBookTransaction.id.countDistinct();
 
+        // 無効な所属を先に対象外とし、取引は外部結合して未記録の帳簿も結果に残す。
         return queryFactory
                 .select(Projections.constructor(AccountBookResponseDto.class, accountBook.id, accountBook.name,
                         accountBook.description, accountBook.category, accountBook.currency.code,
