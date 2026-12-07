@@ -57,6 +57,10 @@ public class SpendingAnalysisController {
         return ResponseUtil.ok(jobs.cancel(accountBookId, user.getId(), jobId));
     }
 
+    /**
+     * 認証済み会員の帳簿と指定期間について、現在の分析スナップショットの情報を返す。
+     * 期間種別に対応する年月・四半期・半期・日付を渡す。不正な組合せは 400 で、分析の実行は要求しない。
+     */
     @GetMapping("/snapshot")
     public ResponseDto<SnapshotInfo> snapshot(@PathVariable Long accountBookId,
             @AuthenticationPrincipal UserPrincipal user, @RequestParam PeriodType periodType,
@@ -64,9 +68,12 @@ public class SpendingAnalysisController {
             @RequestParam(required = false) Integer quarter, @RequestParam(required = false) Integer half,
             @RequestParam(required = false) java.time.LocalDate startDate,
             @RequestParam(required = false) java.time.LocalDate endDate) {
+        // 通常の分析と同じ期間検証を使い、他の期間の条件が混ざった入力を照会前に拒否する。
         var request = new Request(periodType, year, month, "ko", null, quarter, half, startDate, endDate);
         if (!request.isValidPeriod())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_ANALYSIS_PERIOD");
+
+        // 認証された利用者を渡し、その帳簿で現在比較できるスナップショットだけを照会する。
         return ResponseUtil.ok(snapshots.current(accountBookId, user.getId(), request));
     }
 

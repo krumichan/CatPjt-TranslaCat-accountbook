@@ -31,16 +31,19 @@ public class AccountBookTransactionQueryService {
         return getMonthlyExpenseAmount(accountBookId, year, month);
     }
 
+    /**
+     * 帳簿へアクセスできる利用者に検索可能な取引月を返す。
+     * 今月に取引がなくても選択できるよう、今月が結果にないときだけ先頭に追加する。
+     */
     public List<AccountBookTransactionMonthResponseDto> getTransactionMonths(Long accountBookId, Long userId) {
         accountBookAccessService.validateAccessible(accountBookId, userId);
 
         List<AccountBookTransactionMonthResponseDto> months =
                 new ArrayList<>(accountBookTransactionRepository.findTransactionMonths(accountBookId));
 
+        // 既存の取引月を読み終えた後、今月を補う必要があるかを判定して二重に表示しない。
         YearMonth currentYearMonth = YearMonth.now();
-
         String currentMonthValue = "%04d-%02d".formatted(currentYearMonth.getYear(), currentYearMonth.getMonthValue());
-
         boolean hasCurrentMonth = months.stream().anyMatch(month -> month.value().equals(currentMonthValue));
 
         if (!hasCurrentMonth) {

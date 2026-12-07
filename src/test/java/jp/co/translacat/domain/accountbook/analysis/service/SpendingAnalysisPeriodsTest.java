@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import static org.assertj.core.api.Assertions.*;
 
 class SpendingAnalysisPeriodsTest {
+    // 윤년의 1분기와 연도가 바뀌는 하반기의 시작일·배타 종료일을 확인한다.
     @Test
     void quarterAndHalfHaveExactCalendarBounds() {
         // 준비 / 실행
@@ -21,6 +22,7 @@ class SpendingAnalysisPeriodsTest {
         assertThat(half.end()).isEqualTo(LocalDate.of(2027, 1, 1));
     }
 
+    // 1월 말의 최소 한 달 계산에 월말 보정과 포함 종료일을 적용하고, 하루 짧은 요청은 거부한다.
     @Test
     void customDatesIncludeLastDayAndClampMonthEnd() {
         // 준비

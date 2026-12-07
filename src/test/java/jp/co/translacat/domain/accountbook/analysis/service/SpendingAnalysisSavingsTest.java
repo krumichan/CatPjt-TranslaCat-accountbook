@@ -22,6 +22,7 @@ class SpendingAnalysisSavingsTest {
                 "선택 구매의 일부를 조정하는 가정");
     }
 
+    // 공급자 금액은 사용하지 않고 고정 거래에서 감축액을 구한 다음 대체품 비용을 뺀다.
     @Test
     void ignoresProviderAmountsAndSubtractsReplacementCost() throws Exception {
         // 준비: 실제 구매 근거와 다른 공급자 금액을 보낸다.
@@ -39,6 +40,7 @@ class SpendingAnalysisSavingsTest {
         assertThat(result.upper()).isEqualTo("1000");
     }
 
+    // 자바스크립트 안전 정수 범위를 넘는 기초 금액과 3자리 소수 단위의 절감액을 정확히 계산한다.
     @Test
     void preservesLargeDecimalAmountsWithoutFloatingPoint() throws Exception {
         // 준비
@@ -52,6 +54,7 @@ class SpendingAnalysisSavingsTest {
         assertThat(result.estimate()).isEqualTo("765611936652984.416");
     }
 
+    // 부분 집계·알 수 없는 결제·보호 지출·식음료가 섞인 구매의 절감 예측은 산정하지 않는다.
     @Test
     void partialUnknownProtectedAndMixedMealPurchasesHaveNoForecast() throws Exception {
         // 준비
@@ -70,6 +73,7 @@ class SpendingAnalysisSavingsTest {
                 .isNull();
     }
 
+    // 상점 표기가 같아도 음료 종류를 확인해 탄산음료의 대체액만 계산한다.
     @Test
     void knownSoftDrinksAndWaterAreDistinguishedByContents() throws Exception {
         // 준비
@@ -82,6 +86,7 @@ class SpendingAnalysisSavingsTest {
         assertThat(SpendingAnalysisSavings.calculate(proposal("DRINK_REPLACEMENT"), List.of(water), 0, false)).isNull();
     }
 
+    // 메모 없이 메뉴명만 있는 음료는 산정하고, 메뉴명이 들어간 액세서리는 대상에서 제외한다.
     @Test
     void namedDrinkWithoutMemoCanBeEstimatedButAnAccessoryCannot() throws Exception {
         // 준비: 실제 메뉴 이름과 같은 메뉴 이름이 붙은 도구를 구분한다.

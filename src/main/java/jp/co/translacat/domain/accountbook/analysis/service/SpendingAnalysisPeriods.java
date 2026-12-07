@@ -9,11 +9,20 @@ public final class SpendingAnalysisPeriods {
     }
     public record Range(LocalDate start, LocalDate end) {}
 
+    /**
+     * 유효한 분석 요청을 시작일 포함·끝 날짜 제외 범위로 변환한다.
+     * 사용자 지정 요청의 끝 날짜는 입력에서 포함하며 최소 달력 한 달을 요구한다. 연도와 기간별 필드가 맞지 않으면 예외를 던진다.
+     */
     public static Range resolve(Request request) {
         // 사용자 지정 기간은 끝 날짜를 포함하며 최소 한 달은 달력 기준으로 계산한다.
-        if (request.periodType() == null || request.year() == null || request.year() < 2000 || request.year() > 9998) {
+        if (request.periodType() == null
+                || request.year() == null
+                || request.year() < 2000
+                || request.year() > 9998) {
             throw new IllegalArgumentException("Invalid analysis year or period");
         }
+
+        // 선택한 기간 유형이 정의하는 필드만 받아, 서로 다른 해석이 가능한 조합을 달력 계산 전에 걸러낸다.
         if ((request.periodType() != PeriodType.QUARTERLY && request.quarter() != null)
                 || (request.periodType() != PeriodType.HALF_YEARLY && request.half() != null)
                 || (request.periodType() != PeriodType.MONTHLY && request.month() != null)
@@ -21,6 +30,8 @@ public final class SpendingAnalysisPeriods {
                         && (request.startDate() != null || request.endDate() != null))) {
             throw new IllegalArgumentException("Unexpected period fields");
         }
+
+        // 사용자 지정 종료일을 배타 경계로 바꾼 뒤, 실제 달력 한 달의 시작과 비교한다.
         if (request.periodType() == PeriodType.CUSTOM) {
             var start = request.startDate();
             var last = request.endDate();

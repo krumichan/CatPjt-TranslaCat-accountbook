@@ -52,6 +52,7 @@ public class AccountBookChartService {
 
         List<AccountBookMonthlyChartItemResponseDto> months =
                 IntStream.rangeClosed(1, 12)
+                        // 取引がない月も表示し、実績は 0、未設定の目標額は null として区別する。
                         .mapToObj(month -> {
                             BigDecimal incomeAmount = incomeAmountMap.getOrDefault(month, BigDecimal.ZERO);
 

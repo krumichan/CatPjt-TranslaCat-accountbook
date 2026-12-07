@@ -13,8 +13,13 @@ public record AccountBookMonthlyGoalResponseDto(Long id, Long accountBookId, Int
         @JsonSerialize(using = DecimalStringSerializer.class) BigDecimal expenseAmount,
         @JsonSerialize(using = DecimalStringSerializer.class) BigDecimal remainingAmount, Integer usageRate,
         Boolean exceeded) {
+    /**
+     * 帳簿の指定月について目標と実績を組み立てる。目標レコードがない場合は ID と目標額を null にする。
+     * 支出未集計は 0 とし、使用率・残額・超過の表示には設定済みの目標額を使う。
+     */
     public static AccountBookMonthlyGoalResponseDto of(Long accountBookId, Integer year, Integer month,
             AccountBookMonthlyGoal monthlyGoal, BigDecimal expenseAmount) {
+        // 実績なしと目標未設定は表示が異なるため、先にそれぞれの初期値を決める。
         BigDecimal normalizedExpenseAmount = normalize(expenseAmount);
         BigDecimal goalAmount = monthlyGoal == null ? null : normalize(monthlyGoal.getGoalAmount());
 

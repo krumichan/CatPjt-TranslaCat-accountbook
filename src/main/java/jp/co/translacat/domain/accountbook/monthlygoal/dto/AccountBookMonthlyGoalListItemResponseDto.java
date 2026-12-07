@@ -23,6 +23,7 @@ public record AccountBookMonthlyGoalListItemResponseDto(Long id, Long accountBoo
         return expenseAmount == null ? BigDecimal.ZERO : expenseAmount;
     }
 
+    // 未集計の支出を 0 として、目標までの残額を計算する。超過分は負の残額にせず 0 を返す。
     private static BigDecimal calculateRemainingAmount(BigDecimal goalAmount, BigDecimal expenseAmount) {
         BigDecimal normalizedExpenseAmount = normalizeExpenseAmount(expenseAmount);
 
@@ -31,9 +32,11 @@ public record AccountBookMonthlyGoalListItemResponseDto(Long id, Long accountBoo
         return remainingAmount.max(BigDecimal.ZERO);
     }
 
+    // 正の目標額に対する使用率を整数パーセントに四捨五入する。目標が未設定か 0 以下なら 0。
     private static Integer calculateUsageRate(BigDecimal goalAmount, BigDecimal expenseAmount) {
         BigDecimal normalizedExpenseAmount = normalizeExpenseAmount(expenseAmount);
 
+        // 分母に使える目標が確定してから比率を算出する。
         if (goalAmount == null || goalAmount.compareTo(BigDecimal.ZERO) <= 0) {
             return 0;
         }

@@ -15,16 +15,24 @@ public final class SpendingAnalysisSavings {
     private SpendingAnalysisSavings() {
     }
 
+    /**
+     * 요청에 별도 설명이 없는 경우의 절감액 가정을 계산한다. 결과를 산정할 수 없으면 null을 반환한다.
+     */
     public static SavingsScenario calculate(SavingsScenario proposed,
             List<AccountBookTransactionResponseDto> transactions, int decimals, boolean partial) {
         return calculate(proposed, transactions, decimals, partial, null);
     }
 
+    /**
+     * 완전한 구매 근거와 지원하는 조정 가정으로부터 통화 소수 자리 수에 맞는 절감 범위를 계산한다.
+     * 지출 성격이 불명확하거나 보호 대상 또는 조정에 맞지 않는 거래가 섞이면 null을 반환한다. 공급자 금액은 계산에 사용하지 않는다.
+     */
     public static SavingsScenario calculate(SavingsScenario proposed,
             List<AccountBookTransactionResponseDto> transactions, int decimals, boolean partial, String comment) {
         // 계산 범위와 필수 지출을 확인한 뒤 조정 가정을 선택한다.
         if (proposed == null || partial || transactions.isEmpty())
             return null;
+
         for (var item : transactions) {
             String text = (item.title() + " " + item.category() + " " + item.memo()).toLowerCase(Locale.ROOT);
             String title = String.valueOf(item.title()).toLowerCase(Locale.ROOT);
@@ -37,6 +45,8 @@ public final class SpendingAnalysisSavings {
                             && (comment == null || comment.isBlank())))
                 return null;
         }
+
+        // 보호 지출을 걸러낸 다음에만 지원하는 조정 유형의 공개 가정을 적용한다.
         int low, high, replacementLow, replacementHigh;
         switch (proposed.kind()) {
             case "SMALLER_SELECTION" -> {
@@ -96,10 +106,16 @@ public final class SpendingAnalysisSavings {
                 proposed.kind(), proposed.assumption(), amount.toPlainString());
     }
 
+    /**
+     * 중복 없는 근거끼리 이미 계산한 절감 시나리오의 범위·대체 비용·기초 금액을 합한다.
+     * 산정된 항목이 하나도 없으면 null을 반환한다. 근거의 중복 방지는 이 함수를 호출하기 전에 적용한다.
+     */
     public static SavingsScenario combine(List<Finding> findings) {
         var values = findings.stream().map(Finding::savings).filter(java.util.Objects::nonNull).toList();
         if (values.isEmpty())
             return null;
+
+        // 같은 통화의 확정 범위를 문자열에서 정확한 10진수로 복원해 한 자리도 잃지 않도록 합산한다.
         BigDecimal low = BigDecimal.ZERO, estimate = BigDecimal.ZERO, high = BigDecimal.ZERO, gross = BigDecimal.ZERO,
                    replacement = BigDecimal.ZERO, basis = BigDecimal.ZERO;
         for (var value : values) {
