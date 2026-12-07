@@ -63,13 +63,20 @@ public class AccountBookWriteGuard {
         }
     }
 
-    /** 削除対象の処理を直列化する。呼び出し元の書き込みトランザクションが必要。 */
+    /**
+     * 書き込みトランザクション内で指定アカウントのガード行を確保し、コミットまでほかの書き込みと直列化する。
+     * 呼び出し元に有効な書き込みトランザクションがなければ IllegalStateException。複数 ID では昇順で取得する。
+     */
     public void lockIdentity(long userId) {
         requireWriting();
+
+        // 対象がまだ存在しなくてもロックできる共通の行を先に作成する。
         jdbc.update("""
                 INSERT INTO account_book_identity_guard (user_id) VALUES (?)
                 ON DUPLICATE KEY UPDATE user_id=user_id
                 """, userId);
+
+        // 照会でも同じ行の排他ロックを取り、トランザクションの外へ更新を逃がさない。
         jdbc.queryForObject(
                 "SELECT user_id FROM account_book_identity_guard WHERE user_id=? FOR UPDATE", Long.class, userId);
     }

@@ -42,6 +42,7 @@ class AccountBookChartTransactionFilterTest {
     AccountBook book;
     AccountBook otherBook;
 
+    // 차트를 격리해 검증하려고 같은 통화를 쓰는 서로 다른 장부를 테스트마다 준비한다.
     @BeforeEach
     void fixture() {
         // 준비: 테스트 전용 소유자와 서로 다른 두 가계부를 만든다.
@@ -54,6 +55,7 @@ class AccountBookChartTransactionFilterTest {
         entities.persist(otherBook);
     }
 
+    // 차트에서 선택한 정확한 분류·기간·장부·지출 조건이 페이지와 전체 건수 양쪽에 적용되는지 확인한다.
     @Test
     void categoryFilterUsesExactGroupsBeforePaginationAndCount() throws Exception {
         // 준비: 유사 이름, 수입, 다른 월과 다른 가계부는 선택한 차트에 속하지 않는다.
@@ -89,6 +91,7 @@ class AccountBookChartTransactionFilterTest {
                 .anySatisfy(item -> assertThat(item.type()).isEqualTo(AccountBookTransactionType.INCOME));
     }
 
+    // 차트의 합산 그룹 요청과 실제 이름이 기타인 분류의 요청이 서로 다른 거래를 반환하는지 확인한다.
     @Test
     void combinedOtherGroupsDoNotSelectLiteralOtherCategory() throws Exception {
         // 준비: 합산 기타 항목과 이름이 같은 실제 카테고리를 구분한다.
@@ -115,6 +118,7 @@ class AccountBookChartTransactionFilterTest {
                 .satisfies(item -> assertThat(item.category()).isEqualTo("기타"));
     }
 
+    // 상점의 정규화 키로 분류를 가로질러 일치시키고, 키가 없는 이전 거래도 동일하게 합산한다.
     @Test
     void storeFilterMatchesNormalizedMerchantAndLegacyFallbackAcrossCategories() throws Exception {
         // 준비: 같은 점포의 표기 차이와 구버전 merchantKey 미지정 거래를 함께 집계한다.
@@ -146,6 +150,7 @@ class AccountBookChartTransactionFilterTest {
         });
     }
 
+    // 기간 생략과 필터 키의 null을 구분하고, 구버전의 빈 분류는 빈 키로만 선택할 수 있는지 확인한다.
     @Test
     void allTimeAndMissingKeysDoNotBroadenTheSelectedGroup() throws Exception {
         // 준비: 기간 생략은 전체 기간이며 존재하지 않는 null 키는 전체 목록을 뜻하지 않는다.
@@ -180,6 +185,7 @@ class AccountBookChartTransactionFilterTest {
         assertThat(blankPage.getContent()).singleElement().satisfies(item -> assertThat(item.category()).isEmpty());
     }
 
+    // 요청 DTO가 중첩 차트 필터의 유형 누락과 빈 그룹 키를 둘 다 검증 오류로 반환하는지 확인한다.
     @Test
     void nestedFilterValidationRejectsMissingTypeAndEmptyKeys() throws Exception {
         // 준비
@@ -198,6 +204,7 @@ class AccountBookChartTransactionFilterTest {
         }
     }
 
+    // 상위 분류를 제외한 지출에 실제 기타와 빈 분류를 유지하고 null 제외 키는 목록을 넓히지 않는다.
     @Test
     void excludedTopGroupsSelectRemainingExpenseGroupsAndPreserveBlankCategory() throws Exception {
         // 준비: 합산 기타는 실제 이름이 기타인 카테고리와 구버전 빈 카테고리도 포함한다.
@@ -228,6 +235,7 @@ class AccountBookChartTransactionFilterTest {
                 .containsExactlyInAnyOrder("기타", "");
     }
 
+    // 나머지 상점 그룹 조회가 상점 미지정 거래와 수입까지 포함하지 않는지 확인한다.
     @Test
     void excludedStoreGroupsStillExcludeUnnamedStoresAndIncome() throws Exception {
         // 준비
@@ -249,6 +257,7 @@ class AccountBookChartTransactionFilterTest {
                 .satisfies(item -> assertThat(item.storeName()).isEqualTo("Elsewhere"));
     }
 
+    // 지정 장부에 합성 거래를 저장하고 조회 전에 이전 데이터 조건을 재현할 수 있도록 엔티티를 반환한다.
     private AccountBookTransaction add(AccountBook targetBook, String category, String store, long amount,
             LocalDate date, AccountBookTransactionType type) {
         var transaction = AccountBookTransaction.create(

@@ -38,29 +38,43 @@ public class AccountBookDeletionController {
         this.writeEnabled = writeEnabled;
     }
 
-    /** Core はバージョンと readiness を確認してから削除を始める。 */
+    /**
+     * Core が専用キーで削除 API の版と稼働可否を取得する。
+     * 認証失敗は 403。書き込みが無効か依存が未準備なら ready=false を添えた 503 を返す。
+     */
     @GetMapping("/capability")
     public ResponseEntity<?> capability(@RequestHeader(value = KEY, required = false) String supplied) {
         if (!authorized(supplied)) {
             return error(HttpStatus.FORBIDDEN, "ACCOUNTBOOK_DELETION_FORBIDDEN");
         }
+
+        // キーを照合してから依存の準備状況を調べ、認証されていない呼び出しには設定を公開しない。
         boolean ready = writeEnabled && deletion.ready();
         HttpStatus status = ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE;
         return ResponseEntity.status(status).body(Map.of("version", VERSION, "ready", ready));
     }
 
-    /** 同じ操作 ID と要求内容で安全に再送できる削除処理。 */
+    /**
+     * Core の許可された要求でアカウントの削除を開始または再開し、現在の状態を返す。
+     * 同じ操作 ID と要求の再送を許可する。入力不正は 400、準備不足は 503、既存操作との整合性を確認できなければ 409。
+     */
     @PostMapping("/{userId}")
     public ResponseEntity<?> request(@PathVariable long userId,
             @RequestHeader(value = KEY, required = false) String supplied, @RequestBody Request input) {
+        // 入力内容を評価する前に Core を認証し、書き込み可能な状態でのみ削除サービスへ進む。
         ResponseEntity<?> denial = check(supplied, true);
         if (denial != null) {
             return denial;
         }
-        if (userId <= 0 || input.operationId() == null || input.requestedAtUtc() == null
+
+        // キーの照合とは別に操作 ID と日時を確認し、追跡できない要求を処理へ渡さない。
+        if (userId <= 0
+                || input.operationId() == null
+                || input.requestedAtUtc() == null
                 || (input.auditIdentity() != null && input.auditIdentity().length() > 320)) {
             return error(HttpStatus.BAD_REQUEST, "INVALID_ACCOUNTBOOK_DELETION");
         }
+
         try {
             return ResponseEntity.ok(deletion.request(userId, input));
         } catch (AccountBookDeletionService.Conflict conflict) {
@@ -68,7 +82,10 @@ public class AccountBookDeletionController {
         }
     }
 
-    /** 処理を進めず、指定のアカウントと操作 ID に一致する状態を返す。 */
+    /**
+     * Core の専用キーで利用者 ID と操作 ID に対応する削除の状態を返す。
+     * 書き込みを進めず、操作が存在しない場合は 404、依存が未準備なら 503 を返す。
+     */
     @GetMapping("/{userId}/{operationId}")
     public ResponseEntity<?> status(@PathVariable long userId, @PathVariable UUID operationId,
             @RequestHeader(value = KEY, required = false) String supplied) {
@@ -79,6 +96,8 @@ public class AccountBookDeletionController {
         if (userId <= 0) {
             return error(HttpStatus.BAD_REQUEST, "INVALID_ACCOUNTBOOK_DELETION");
         }
+
+        // 認証と利用者 ID を確認した後、操作の状態だけを問い合わせる。
         var result = deletion.status(userId, operationId);
         return result == null ? error(HttpStatus.NOT_FOUND, "ACCOUNTBOOK_DELETION_NOT_FOUND")
                 : ResponseEntity.ok(result);

@@ -22,10 +22,13 @@ public class SpendingAnalysisJobWorker {
     private final ExecutorService executor =
             new ThreadPoolExecutor(WORKERS, WORKERS, 0, TimeUnit.SECONDS, new SynchronousQueue<>());
 
+    /** 만료된 작업을 먼저 닫고 비어 있는 실행 스레드에 DB 대기열 처리를 맡긴다. */
     @Scheduled(fixedDelayString = "${account-book.spending-analysis.poll-delay-ms:2000}")
     public void poll() {
-        // 긴 호출은 별도 워커가 실행하며 메모리 큐 대신 DB에만 대기 작업을 둔다.
+        // 만료된 리스를 먼저 종료해 지나간 호출을 복구 대상으로 남기지 않는다.
         jobs.expire();
+
+        // 실행할 슬롯이 있는 경우에만 처리를 맡긴다. 전부 사용 중이면 작업은 DB에서 다음 스캔을 기다린다.
         for (int index = 0; index < WORKERS; index++) {
             try {
                 executor.execute(jobs::runNext);
@@ -35,6 +38,7 @@ public class SpendingAnalysisJobWorker {
         }
     }
 
+    // 새 처리를 중지하고 실행 중인 스레드에 중단을 요청한다. 기존 DB 리스는 저장 경계에서 정리한다.
     @PreDestroy
     void shutdown() {
         executor.shutdownNow();

@@ -31,10 +31,14 @@ public class AccountBookSecurity {
     private static final String DELETION_PATH = "/internal/v1/accountbook/account-deletions";
     private static final Set<String> READ_METHODS = Set.of("GET", "HEAD", "OPTIONS");
 
-    /** 製品パスにはオンライン認証を適用し、書き込みの切り替えには明示的な設定を要求する。 */
+    /**
+     * 製品 API に Core のセッション確認と書き込み制御を適用するステートレスなフィルターを登録する。
+     * ヘルスチェックは公開し、内部削除パスでは専用 Controller が送信元を照合する。管理 API には管理者権限を要求する。
+     */
     @Bean
     SecurityFilterChain accountBookSecurityFilterChain(HttpSecurity http, CoreAccountClient core, ObjectMapper mapper, AccountBookWriteGuard guard,
             @Value("${accountbook.write-enabled:false}") boolean writeEnabled) throws Exception {
+        // サーバー側セッションを作らず、コントローラーに入る前にアカウントと書き込み可否を検査する。
         return http
                 .csrf(csrf -> csrf.disable())
                 .requestCache(cache -> cache.disable())
@@ -70,6 +74,10 @@ public class AccountBookSecurity {
                     || path.equals(DELETION_PATH) || path.startsWith(DELETION_PATH + "/");
         }
 
+        /**
+         * Core の認証結果と帳簿側の削除・書き込み制限を通過した要求を次の処理へ渡す。
+         * 拒否時は状態と公開エラーを返す。処理を委譲した場合、終了時は例外があってもセキュリティコンテキストを消去する。
+         */
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {
@@ -104,6 +112,7 @@ public class AccountBookSecurity {
                 return;
             }
 
+            // 全ての拒否条件を通過した場合だけ、この要求の間だけ有効な認証情報を作る。
             var context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
                     principal, null, List.of(new SimpleGrantedAuthority(principal.authority()))));
@@ -124,10 +133,13 @@ public class AccountBookSecurity {
     }
 
     // 既存の API レスポンス型を維持し、依存側の認証情報を含めない。
+    // HTTP 状態と公開エラー情報を指定エンコーディングの JSON 応答に書く。書き込み失敗は呼び出し側へ伝える。
     private static void failure(ObjectMapper mapper, HttpServletRequest request, HttpServletResponse response,
             int status, String code, String message) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json;charset=UTF-8");
+
+        // HTTP メタデータを確定してから、製品 API 共通のエラー構造をシリアライズする。
         var body = ErrorDto.builder().errorCode(code).path(request.getRequestURI()).build();
         var envelope = ResponseDto.<ErrorDto>builder().resultCode(status).message(message)
                 .body(body).createDate(LocalDateTime.now()).build();

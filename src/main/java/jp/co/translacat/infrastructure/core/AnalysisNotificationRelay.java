@@ -66,6 +66,8 @@ public class AnalysisNotificationRelay {
     }
 
     // Core が通知を受領するまでアカウントと帳簿を確保し、同時削除と順序を合わせる。
+    // 対象の利用者と帳簿を確認し、まだ待機中の完了通知だけを Core に送る。
+    // 送信が完了した場合だけ待機行を除去する。送信後に DB が失敗しても同じ冪等キーで再送できる。
     private void deliverLocked(Notification item) {
         guard.lockWritableAccounts(item.userId());
         guard.checkBook(item.bookId());
@@ -73,6 +75,8 @@ public class AnalysisNotificationRelay {
                 Long.class, item.jobId()).isEmpty()) {
             return;
         }
+
+        // 送信結果を得るまでは待機行を残す。再送時には同じジョブ ID から同じ冪等キーを作る。
         core.post().uri("/internal/v1/accountbook/analysis-notifications")
                 .header("Idempotency-Key", "accountbook-analysis-" + item.jobId())
                 .body(item).retrieve().toBodilessEntity();
