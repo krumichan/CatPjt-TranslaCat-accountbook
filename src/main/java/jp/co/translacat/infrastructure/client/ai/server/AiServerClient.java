@@ -20,9 +20,13 @@ import java.time.Duration;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.*;
@@ -123,17 +127,11 @@ public class AiServerClient implements AccountBookModel {
         AiReceiptRuntimeIdentity preflight = callReceiptRuntimeIdentity();
         assertExpectedReceiptRuntime(preflight);
 
-        // 先に稼働識別子を確認してから必要な項目を組み立てる。OCR の再試行でも同じ追跡 ID を使う。
-        MultipartBodyBuilder builder = new MultipartBodyBuilder();
-        builder.part("file", file.getResource()).filename(file.getOriginalFilename());
-        builder.part("trace_id", traceId).contentType(MediaType.TEXT_PLAIN);
-
-        if (options != null) {
-            builder.part("options", toJson(options)).contentType(MediaType.TEXT_PLAIN);
-        }
+        // 런타임을 확인한 뒤 동기 HTTP 변환기가 처리하는 multipart 본문을 한 번 조립한다.
+        MultiValueMap<String, HttpEntity<?>> body = receiptMultipartBody(file, options, traceId);
 
         try {
-            AiReceiptAnalysisResponse response = postReceipt(url, builder);
+            AiReceiptAnalysisResponse response = postReceipt(url, body);
 
             // 追跡 ID を返さない従来応答には要求の ID を補う。残りの応答は事前に取得した稼働情報と照合する。
             if (response != null
@@ -153,11 +151,32 @@ public class AiServerClient implements AccountBookModel {
         }
     }
 
-    // 既存の OCR POST だけに回数上限と待ち時間を適用し、再送でも同じ trace_id を使う。
-    private AiReceiptAnalysisResponse postReceipt(String url, MultipartBodyBuilder builder) {
+    // 동기 폼 변환기에 원본 파일명과 일반 텍스트 폼 필드를 전달한다. 옵션을 생략하면 AI의 기본값을 사용한다.
+    private MultiValueMap<String, HttpEntity<?>> receiptMultipartBody(
+            MultipartFile file, AiReceiptAnalysisOptions options, String traceId) {
+        HttpHeaders fileHeaders = new HttpHeaders();
+        fileHeaders.setContentDispositionFormData("file", file.getOriginalFilename());
+        HttpHeaders textHeaders = new HttpHeaders();
+        textHeaders.setContentType(MediaType.TEXT_PLAIN);
+
+        MultiValueMap<String, HttpEntity<?>> body = new LinkedMultiValueMap<>();
+        body.add("file", new HttpEntity<Resource>(file.getResource(), fileHeaders));
+        body.add("trace_id", new HttpEntity<>(traceId, textHeaders));
+        if (options != null) {
+            body.add("options", new HttpEntity<>(toJson(options), textHeaders));
+        }
+        return body;
+    }
+
+    // 기존 OCR POST에만 재시도 횟수와 대기 시간을 적용하고 재전송에도 같은 본문과 trace_id를 사용한다.
+    private AiReceiptAnalysisResponse postReceipt(String url, MultiValueMap<String, HttpEntity<?>> body) {
         return receiptRetry.executeSupplier(() -> receiptCircuit.executeSupplier(
-                () -> client.post().uri(url).contentType(MediaType.MULTIPART_FORM_DATA)
-                        .body(builder.build()).retrieve().body(AiReceiptAnalysisResponse.class)));
+                () -> client.post()
+                        .uri(url)
+                        .contentType(MediaType.MULTIPART_FORM_DATA)
+                        .body(body)
+                        .retrieve()
+                        .body(AiReceiptAnalysisResponse.class)));
     }
 
     /**
