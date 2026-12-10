@@ -92,6 +92,10 @@ public class QueryDslUtil {
         return path.eq(value.trim());
     }
 
+    /**
+     * 검색어의 양쪽 공백을 없앤 뒤, 유효한 필드 중 하나라도 포함하면 참인 조건을 만든다.
+     * 검색어 또는 필드가 없거나 필드가 모두 null이면 null을 반환해 검색 조건을 추가하지 않는다.
+     */
     public BooleanExpression anyContainsIgnoreCaseIfHasText(String value, StringPath... paths) {
         if (!StringUtils.hasText(value) || paths == null || paths.length == 0) {
             return null;
@@ -101,6 +105,7 @@ public class QueryDslUtil {
 
         BooleanExpression expression = null;
 
+        // 실제로 조회할 수 있는 필드만 OR로 연결해 null 필드가 조회 결과에 영향을 주지 않게 한다.
         for (StringPath path : paths) {
             if (path == null) {
                 continue;
@@ -145,12 +150,16 @@ public class QueryDslUtil {
         return path.lt(value);
     }
 
+    /**
+     * 입력받은 시작과 끝 값을 포함하는 범위를 만든다. 한쪽만 있으면 그 경계만 적용하고 둘 다 없으면 null을 반환한다.
+     */
     public <T extends Comparable<?>> BooleanExpression betweenIfNotNull(
             ComparableExpression<T> path, T startValue, T endValue) {
         if (startValue == null && endValue == null) {
             return null;
         }
 
+        // 양쪽 경계를 먼저 검사하고, 하나만 있을 때만 단일 비교식으로 내려간다.
         if (startValue != null && endValue != null) {
             return path.between(startValue, endValue);
         }

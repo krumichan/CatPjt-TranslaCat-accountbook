@@ -41,6 +41,9 @@ public class Currency extends BaseAuditable {
         return new Currency(code, name, symbol, decimalPlaces, baseCurrency);
     }
 
+    /**
+     * 通貨マスターの表示名・記号・金額の小数桁数を更新する。通貨コードは既存参照の識別子として保存する。
+     */
     public void update(String name, String symbol, Integer decimalPlaces) {
         this.name = name;
         this.symbol = symbol;

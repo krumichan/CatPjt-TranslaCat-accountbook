@@ -59,6 +59,9 @@ public class AiServerClient implements AccountBookModel {
         this.client = RestClient.builder().requestFactory(transport).defaultHeader("X-API-KEY", apiKey).build();
     }
 
+    /**
+     * 分析用 JSON を専用の時間上限で一度だけ送り、成功した上限内の応答を解析する。中断は呼び出しスレッドに引き継ぐ。
+     */
     @Override
     public SpendingAnalysisDtos.AiResponse callSpendingAnalysis(SpendingAnalysisDtos.AiRequest request) {
         // 두 단계 의미 검토의 대기 예산은 이 기능에만 적용한다. 재시도는 하지 않는다.
@@ -79,6 +82,8 @@ public class AiServerClient implements AccountBookModel {
             phase = "SEND_REQUEST";
             var response = client.send(message, java.net.http.HttpResponse.BodyHandlers.ofString());
             upstreamStatus = response.statusCode();
+
+            // HTTP 状態とサイズを検証してから解析する。拒否応答や過大な本文は JSON として扱わない。
             phase = "CHECK_RESPONSE";
             if (response.statusCode() != 200 || response.body().length() > 1_000_000) {
                 throw new IllegalStateException("Spending analysis response is unavailable");
@@ -87,6 +92,8 @@ public class AiServerClient implements AccountBookModel {
             return objectMapper.readValue(response.body(), SpendingAnalysisDtos.AiResponse.class);
         } catch (InterruptedException error) {
             logSpendingAnalysisFailure(phase, upstreamStatus, started, error);
+
+            // 処理境界だけを記録し、中断例外ではフラグを戻して呼び出し元が中断を認識できるようにする。
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Spending analysis was interrupted");
         } catch (java.io.IOException error) {
@@ -98,6 +105,7 @@ public class AiServerClient implements AccountBookModel {
         }
     }
 
+    // 分析が失敗した境界・状態・経過時間と例外型だけを記録する。認証情報と要求・応答内容はログに出さない。
     private static void logSpendingAnalysisFailure(String phase, int status, long started, Exception error) {
         // 키·URL·본문·예외 메시지·stacktrace 대신 고정 경계와 클래스명만 남긴다.
         String causeType = error.getCause() == null ? "NONE" : error.getCause().getClass().getSimpleName();
@@ -106,12 +114,16 @@ public class AiServerClient implements AccountBookModel {
                 error.getClass().getSimpleName(), causeType);
     }
 
+    /**
+     * 画像と任意の OCR 設定を送って分析結果を返す。要求前後の稼働識別子が一致しない通常応答は通信例外に変換する。
+     */
     public AiReceiptAnalysisResponse callReceiptAnalysis(MultipartFile file, AiReceiptAnalysisOptions options) {
         String url = aiServerUrl + "/api/v1/account-book/receipts/analyze";
         String traceId = UUID.randomUUID().toString();
         AiReceiptRuntimeIdentity preflight = callReceiptRuntimeIdentity();
         assertExpectedReceiptRuntime(preflight);
 
+        // 先に稼働識別子を確認してから必要な項目を組み立てる。OCR の再試行でも同じ追跡 ID を使う。
         MultipartBodyBuilder builder = new MultipartBodyBuilder();
         builder.part("file", file.getResource()).filename(file.getOriginalFilename());
         builder.part("trace_id", traceId).contentType(MediaType.TEXT_PLAIN);
@@ -122,7 +134,10 @@ public class AiServerClient implements AccountBookModel {
 
         try {
             AiReceiptAnalysisResponse response = postReceipt(url, builder);
-            if (response != null && (response.analysisTraceId() == null || response.analysisTraceId().isBlank())) {
+
+            // 追跡 ID を返さない従来応答には要求の ID を補う。残りの応答は事前に取得した稼働情報と照合する。
+            if (response != null
+                    && (response.analysisTraceId() == null || response.analysisTraceId().isBlank())) {
                 return new AiReceiptAnalysisResponse(response.receipts(), response.receiptCount(), response.warnings(),
                         response.ocrEngine(), response.usedAi(), traceId, response.runtimeIdentity());
             }
@@ -145,6 +160,9 @@ public class AiServerClient implements AccountBookModel {
                         .body(builder.build()).retrieve().body(AiReceiptAnalysisResponse.class)));
     }
 
+    /**
+     * OCR の稼働 ID とソース指紋を取得する。欠落や上流障害は事前確認用の通信例外で通知する。
+     */
     @Override
     public AiReceiptRuntimeIdentity callReceiptRuntimeIdentity() {
         try {
@@ -158,6 +176,7 @@ public class AiServerClient implements AccountBookModel {
         }
     }
 
+    // 設定済みの起動 ID とソース指紋だけを照合する。設定された期待値と一致しなければ OCR を開始しない。
     private void assertExpectedReceiptRuntime(AiReceiptRuntimeIdentity identity) {
         if (!blank(expectedReceiptRunId) && !expectedReceiptRunId.equals(identity.runId()))
             throw new IllegalStateException("AI receipt runtime run id does not match the launcher.");
@@ -166,8 +185,10 @@ public class AiServerClient implements AccountBookModel {
             throw new IllegalStateException("AI receipt runtime source fingerprint does not match the launcher.");
     }
 
+    // 要求前後の稼働 ID・ソース指紋・プロセス ID・起動時刻が一致する場合に true を返す。後二つは null 同士も一致する。
     private boolean sameReceiptRuntime(AiReceiptRuntimeIdentity before, AiReceiptRuntimeIdentity after) {
-        return before.runId().equals(after.runId()) && before.sourceFingerprint().equals(after.sourceFingerprint())
+        return before.runId().equals(after.runId())
+                && before.sourceFingerprint().equals(after.sourceFingerprint())
                 && java.util.Objects.equals(before.processId(), after.processId())
                 && java.util.Objects.equals(before.startedAt(), after.startedAt());
     }
@@ -176,6 +197,7 @@ public class AiServerClient implements AccountBookModel {
         return value == null || value.isBlank();
     }
 
+    // OCR 設定を送信形式へ変換する。シリアライズできない場合は設定生成エラーとして呼び出し元へ返す。
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);

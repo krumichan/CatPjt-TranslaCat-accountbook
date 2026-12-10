@@ -24,6 +24,10 @@ public class Base {
 
     @Column(nullable = false, updatable = false) @CreationTimestamp protected LocalDateTime createdAt;
 
+    /**
+     * 初回保存時に作成者が未設定の場合だけ現在の監査主体を取得する。
+     * 取得に失敗した場合は識別子を SYSTEM とし、利用者情報をログに追加せずに保存を続ける。
+     */
     @PrePersist
     protected void prePersist() {
         if (this.createdBy == null) {

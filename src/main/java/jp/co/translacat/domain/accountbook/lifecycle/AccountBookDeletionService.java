@@ -47,6 +47,7 @@ public class AccountBookDeletionService {
      * 後続の照会に失敗しても停止状態を保持し、同じ ID と内容の再送で処理を前進させる。
      */
     public Result request(long userId, Request request) {
+        // 一度目の取引で書き込みを止める。後継者の Core 照会が失敗しても、この取引の確定は残る。
         String fingerprint = fingerprint(request);
         try {
             tx.executeWithoutResult(ignored -> begin(userId, request.operationId(), fingerprint));
@@ -88,6 +89,8 @@ public class AccountBookDeletionService {
             requireSame(existing, operationId, fingerprint);
             return;
         }
+
+        // 停止の記録を作ってから本文と通知を消す。同じ要求の再受信は上の分岐で既存記録を使う。
         jdbc.update("""
                 INSERT INTO account_book_deletion_operation (user_id, operation_id, request_fingerprint)
                 VALUES (?, ?, ?)
@@ -105,6 +108,7 @@ public class AccountBookDeletionService {
             return result(userId, operation);
         }
 
+        // 所有する帳簿の処理方針を固定してからリースを確認する。実行中の処理が残る帳簿はまだ消さない。
         List<BookChange> changes = ownedBooksForCleanup(userId, operation.id());
         boolean pending = jobsStillRunning("requested_by", userId);
         for (var change : changes) {
@@ -144,13 +148,17 @@ public class AccountBookDeletionService {
                 UNION SELECT account_book_id FROM account_book_invitation WHERE inviter_user_id=? OR invitee_user_id=?
                 ORDER BY 1
                 """, Long.class, userId, userId, userId, userId);
+
+        // 候補を昇順でロックして現在の所有者を読み直す。候補抽出後に移管された帳簿もここで判定する。
         var changes = new ArrayList<BookChange>();
         for (long id : ids) {
             var owner = guard.lockBookOwner(id);
             if (owner.isEmpty() || owner.getAsLong() != userId) {
                 continue;
             }
+
             Long successor = guard.isClosing(id) ? null : selectSuccessor(id, userId);
+            // 後継者がいない帳簿を閉鎖として登録し、新しい仕事を防いでから残っている仕事を止める。
             if (successor == null) {
                 jdbc.update("""
                         INSERT INTO account_book_closure (account_book_id, operation_id) VALUES (?, ?)
@@ -165,11 +173,15 @@ public class AccountBookDeletionService {
     }
 
     // 入会順を保ち、Core とローカルフェンスの双方で有効と分かる最初のメンバーを選ぶ。
+    // 現所有者を除いた有効な所属を登録順に確認し、Core が利用可能と判定した最初の後継者を返す。
+    // 該当者がいなければ null。照会障害は後継者なしとは扱わず、呼び出し側へ伝える。
     private Long selectSuccessor(long bookId, long userId) {
         List<Long> members = jdbc.queryForList("""
                 SELECT user_id FROM account_book_member
                 WHERE account_book_id=? AND user_id<>? AND deleted=false ORDER BY id
                 """, Long.class, bookId, userId);
+
+        // 帳簿内の候補順を維持し、先に削除フェンスを見てから Core にアカウントの状態を確認する。
         for (long candidate : members) {
             if (!guard.isBlocked(candidate) && accounts.isActive(candidate)) {
                 return candidate;
@@ -194,6 +206,8 @@ public class AccountBookDeletionService {
                 SET status='CANCELED', request_json=NULL, lease_until=NULL, error_code=NULL
                 WHERE %s=? AND status='CANCELING' AND (lease_until IS NULL OR lease_until<=?)
                 """.formatted(column), id, Timestamp.from(Instant.now()));
+
+        // 期限切れを確定した後も残る行だけを待つ。呼び出し元はその間、帳簿の消去を保留する。
         return !jdbc.queryForList("""
                 SELECT id FROM account_book_spending_analysis_job
                 WHERE %s=? AND status IN ('RUNNING','CANCELING')
@@ -207,6 +221,8 @@ public class AccountBookDeletionService {
                 UPDATE account_book_member SET role='OWNER'
                 WHERE account_book_id=? AND user_id=? AND deleted=false
                 """, change.bookId(), change.successor());
+
+        // 役割を変更できなければ取引全体を失敗させ、帳簿行だけが別の所有者にならないようにする。
         if (updated != 1) {
             throw new IllegalStateException("Successor membership changed during book transfer");
         }
@@ -217,6 +233,8 @@ public class AccountBookDeletionService {
         for (String child : BOOK_CHILDREN) {
             jdbc.update("DELETE FROM " + child + " WHERE account_book_id=?", bookId);
         }
+
+        // 明示的に処理する子行を消し終えてから、親行と外部キーで従属する行を削除する。
         jdbc.update("DELETE FROM account_book WHERE id=?", bookId);
     }
 
@@ -226,6 +244,8 @@ public class AccountBookDeletionService {
         jdbc.update("DELETE FROM account_book_invitation WHERE inviter_user_id=? OR invitee_user_id=?", userId, userId);
         jdbc.update("DELETE FROM account_book_member WHERE user_id=?", userId);
         jdbc.update("DELETE FROM receipt_batch_registration WHERE user_id=?", userId);
+
+        // 本人の参照を消した後、共有結果を残せるよう記録の作成者だけを匿名化する。
         jdbc.update("""
                 UPDATE account_book_spending_analysis_job SET requested_by=0, request_json=NULL
                 WHERE requested_by=?
@@ -234,9 +254,13 @@ public class AccountBookDeletionService {
     }
 
     // 削除要求の時刻より後の同じ監査名は別の主体であり得るため、更新対象から外す。
+    // 要求時刻以前の作成・更新欄にある本人の監査識別子を匿名化する。
+    // 旧識別子と USER 形式の両方を照合する。削除操作を確定するトランザクション内で呼ぶ。
     private void scrubAudit(long userId, Request request) {
         Timestamp cutoff = Timestamp.from(request.requestedAtUtc());
         String accountAudit = "USER:" + userId;
+
+        // 保存対象を既知の監査欄に限定し、削除要求より後に記録された主体は書き換えない。
         for (String table : AUDIT_TABLES) {
             scrubColumn(table, "created_by", "created_at", request.auditIdentity(), accountAudit, cutoff);
             scrubColumn(table, "updated_by", "updated_at", request.auditIdentity(), accountAudit, cutoff);
@@ -273,8 +297,10 @@ public class AccountBookDeletionService {
     }
 
     // 監査識別子の原文を永続化せず、同じ要求を照合する。
+    // 要求日時と任意の監査識別子から、再送時に同じ削除要求か照合する SHA-256 を得る。
     private static String fingerprint(Request request) {
         String audit = request.auditIdentity() == null ? "" : request.auditIdentity();
+        // 日時と監査識別子の境界を保った同じ UTF-8 入力で、最初の要求と再送を比較する。
         var input = (request.requestedAtUtc() + "\n" + audit).getBytes(StandardCharsets.UTF_8);
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input));
@@ -283,6 +309,7 @@ public class AccountBookDeletionService {
         }
     }
 
+    // 永続化した完了時刻から応答を作る。状態照会と同一要求の再送で同じ完了時刻を返す。
     private static Result result(long userId, Operation operation) {
         Status status = operation.completedAt() == null ? Status.PENDING : Status.COMPLETED;
         return new Result(operation.id(), userId, status, operation.completedAt());

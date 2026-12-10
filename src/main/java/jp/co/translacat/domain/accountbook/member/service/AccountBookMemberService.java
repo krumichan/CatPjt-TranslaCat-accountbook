@@ -36,6 +36,9 @@ public class AccountBookMemberService {
                 .toList();
     }
 
+    /**
+     * 所有者の公開 ID 指定をもとに、新規会員を追加するか離脱済みの会員を復元して返す。自分自身・存在しない利用者・参加済み会員は拒否する。
+     */
     @Transactional
     public AccountBookMemberResponseDto inviteMember(
             Long accountBookId, AccountBookMemberInviteRequestDto request, Long ownerUserId) {
@@ -58,6 +61,7 @@ public class AccountBookMemberService {
         Optional<AccountBookMember> existingMember =
                 accountBookMemberRepository.findByAccountBook_IdAndUserId(accountBookId, invitedUser.id());
 
+        // 帳簿とアカウントが確保された後に会員行を再利用する。退会済みなら同じ行を一般会員として戻し、参加中なら拒否する。
         if (existingMember.isPresent()) {
             AccountBookMember member = existingMember.get();
 
@@ -75,6 +79,9 @@ public class AccountBookMemberService {
         return AccountBookMemberResponseDto.from(accountBookMemberRepository.save(member), invitedUser);
     }
 
+    /**
+     * 対象の一般会員が自分の会員行を論理削除する。所有者または有効な会員行がない場合は失敗する。
+     */
     @Transactional
     public boolean leaveAccountBook(Long accountBookId, Long userId) {
         writeGuard.lockWritableAccounts(userId);
@@ -84,11 +91,15 @@ public class AccountBookMemberService {
                         .filter(accountBookMember -> !accountBookMember.isOwner())
                         .orElseThrow(() -> new IllegalArgumentException("나갈 수 있는 멤버를 찾을 수 없습니다."));
 
+        // 利用者の書き込み可否と帳簿を確認し、所有者でない有効な会員行を取得した後でだけ削除する。
         member.delete();
 
         return true;
     }
 
+    /**
+     * 帳簿の所有者が、別の有効な一般会員を論理削除できる。不在・削除済み・所有者は対象外とする。
+     */
     @Transactional
     public boolean removeMember(Long accountBookId, Long targetUserId, Long ownerUserId) {
         accountBookAccessService.getOwnerAccountBook(accountBookId, ownerUserId);
@@ -99,6 +110,7 @@ public class AccountBookMemberService {
                         .filter(accountBookMember -> !accountBookMember.isDeleted())
                         .orElseThrow(() -> new IllegalArgumentException("멤버를 찾을 수 없습니다."));
 
+        // 所有者の権限と対象会員の条件を確かめた後に状態を変える。
         member.delete();
 
         return true;

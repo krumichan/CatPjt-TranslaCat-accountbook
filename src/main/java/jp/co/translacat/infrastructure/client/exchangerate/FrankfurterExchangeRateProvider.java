@@ -47,6 +47,8 @@ public class FrankfurterExchangeRateProvider implements ExchangeRateProvider {
         return retry.executeSupplier(() -> fetchPublishedRate(source, target, requestedDate));
     }
 
+    // 照会日の通貨ペアについて検索範囲内の直近の公表レートを返し、未来の日付や別通貨の値を拒否する。
+    // 通信障害・429・5xx は再試行可能とし、入力不正や利用できない観測とは区別する。
     private Quote fetchPublishedRate(String source, String target, LocalDate requestedDate) {
         try {
             // The scalar v2 endpoint avoids downloading a whole historical series for one quote.
@@ -57,6 +59,8 @@ public class FrankfurterExchangeRateProvider implements ExchangeRateProvider {
                                                   .build(source, target))
                                   .retrieve()
                                   .body(RateRow.class);
+
+            // 日付と通貨ペアを検証し、過去レートへの適切なフォールバックと無効な応答を区別する。
             if (row == null || row.date() == null || row.date().isAfter(requestedDate)
                     || row.date().isBefore(requestedDate.minusDays(lookbackDays))
                     || !source.equalsIgnoreCase(row.base()) || !target.equalsIgnoreCase(row.quote())

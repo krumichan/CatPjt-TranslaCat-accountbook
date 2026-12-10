@@ -16,6 +16,10 @@ public class JdbcSpendingAnalysisHistoryStore implements SpendingAnalysisHistory
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
 
+    /**
+     * 分析 ID、作成者、生成日時と応答を含む履歴行を追加する。既存の履歴は更新しない。
+     * 応答を JSON に変換できない場合は、挿入せずに IllegalStateException を送出する。
+     */
     @Override
     public void save(Long bookId, Long userId, Response response) {
         // 기간이 같아도 INSERT로 새 스냅샷을 남긴다. 이전 결과는 갱신하지 않는다.

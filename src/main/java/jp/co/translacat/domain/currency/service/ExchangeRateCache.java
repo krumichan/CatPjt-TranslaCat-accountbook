@@ -27,15 +27,18 @@ public class ExchangeRateCache {
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
+    /** 通貨ペア、要求日と供給元が一致する確定済みレートを別取引で読み、未保存の場合は空を返す。 */
     public Optional<ExchangeRate> find(String source, String target, LocalDate date, String provider) {
         return transaction.execute(status
                 -> repository.findBySourceCurrencyCodeAndTargetCurrencyCodeAndRequestedRateDateAndProvider(
                         source, target, date, provider));
     }
 
+    /** 正規化済み見積もりを別取引で保存する。同じキーがあれば取得時刻を比較し、確定したレートを返す。 */
     public ExchangeRate saveOrRefresh(ExchangeRate rate) {
         try {
             return transaction.execute(status -> {
+                // 同じキーをロックしてから取得時刻を比較し、別インスタンスの新しい見積もりで古い値に戻さない。
                 var existing = repository.findForUpdate(rate.getSourceCurrencyCode(), rate.getTargetCurrencyCode(),
                         rate.getRequestedRateDate(), rate.getProvider());
                 if (existing.isPresent()) {
@@ -46,8 +49,11 @@ public class ExchangeRateCache {
                     }
                     return repository.saveAndFlush(stored);
                 }
+
+                // 照合対象の見積もりが存在しない場合だけ挿入する。同時挿入は取引の外で先に確定した値を読み直す。
                 return repository.saveAndFlush(rate);
             });
+        // 同時挿入が競合した場合は失敗した取引を抜け、別取引で勝った行を読む。行が無ければ元の例外を返す。
         } catch (DataIntegrityViolationException duplicate) {
             return find(rate.getSourceCurrencyCode(), rate.getTargetCurrencyCode(), rate.getRequestedRateDate(),
                     rate.getProvider())
