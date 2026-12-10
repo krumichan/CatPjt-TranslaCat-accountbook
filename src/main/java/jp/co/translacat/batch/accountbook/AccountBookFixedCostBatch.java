@@ -26,17 +26,18 @@ public class AccountBookFixedCostBatch {
     /** 選択されたタイムゾーンの対象月を生成し、最後に帳簿ごとの集計を記録する。 */
     @Scheduled(cron = "${translacat.batch.fixed-cost.current-month.cron:0 0 3 1 * *}",
             zone = "${translacat.batch.zone:Asia/Tokyo}")
-    public void
-    generateCurrentMonthFixedCostTransactions() {
+    public void generateCurrentMonthFixedCostTransactions() {
         if (!enabled) {
             log.info("Fixed cost batch is disabled.");
             return;
         }
 
+        // スケジュールと同じタイムゾーンから実行対象月を一度決める。処理中に月をまたいでも対象を切り替えない。
         YearMonth targetMonth = YearMonth.now(ZoneId.of(zone));
 
         log.info("Fixed cost batch started. targetMonth={}", targetMonth);
 
+        // 対象月を生成処理に渡し、集計は処理が返した帳簿単位の結果から記録する。
         AccountBookFixedCostBatchResult result =
                 accountBookFixedCostBatchService.generateTransactionsForMonth(targetMonth);
 

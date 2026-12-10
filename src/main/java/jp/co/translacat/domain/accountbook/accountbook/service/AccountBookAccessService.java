@@ -60,10 +60,13 @@ public class AccountBookAccessService {
 
     /** 招待先を照会する前の所有者確認。変更前にはロック下でもう一度確認する。 */
     public void checkOwnerForAccountLookup(Long accountBookId, Long userId) {
+        // 帳簿が存在しない場合と会員ではない場合を同じ結果にしてから、所有者かを確認する。
         if (accountBookRepository.findByIdAndDeletedFalse(accountBookId).isEmpty()
                 || !accountBookMemberRepository.existsByAccountBook_IdAndUserIdAndDeletedFalse(accountBookId, userId)) {
             throw new AccountBookNotFoundException();
         }
+
+        // 招待候補の検索だけを許可する。実際の変更ではトランザクションで状態を再確認する。
         if (!accountBookMemberRepository.existsByAccountBook_IdAndUserIdAndRoleAndDeletedFalse(
                         accountBookId, userId, AccountBookMemberRole.OWNER)) {
             throw new IllegalArgumentException("가계부에 대한 권한이 없습니다.");
