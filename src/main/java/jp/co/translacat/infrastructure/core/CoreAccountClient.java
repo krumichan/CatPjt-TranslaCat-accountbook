@@ -20,12 +20,19 @@ public class CoreAccountClient implements AccountDirectory {
     private static final Set<String> AUTHORITIES = Set.of("ROLE_USER", "ROLE_ADMIN");
     private final RestClient client;
 
-    /** Core の内部 URL とサービス用資格情報を設定する。 */
+    /**
+     * Core の内部 URL に接続・読み取りの期限を設定し、各リクエストにサービス資格情報を付与する。
+     * @param url Core の内部 API のベース URL。
+     * @param apiKey Core が確認するサービス用 API キー。
+     * @throws IllegalArgumentException API キーが空の場合。
+     */
     public CoreAccountClient(@Value("${accountbook.core.url}") URI url,
             @Value("${accountbook.core.api-key}") String apiKey) {
         if (apiKey.isBlank()) {
             throw new IllegalArgumentException("Core API key is required");
         }
+
+        // 認証や照会が Core の応答を無期限に待たないよう、クライアント生成前に接続と読み取りの期限を設定する。
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(2));
         factory.setReadTimeout(Duration.ofSeconds(3));
@@ -36,15 +43,22 @@ public class CoreAccountClient implements AccountDirectory {
                 .build();
     }
 
-    /** 現行セッションを照合し、失効と Core の障害を異なるエラーとして返す。 */
+    /**
+     * 現行セッションを Core で照合し、アカウント ID・権限・監査名を取り出す。
+     * @param authorization 呼び出し元の Authorization ヘッダー値。
+     * @return 検証済みアカウントの認証主体。
+     * @throws SessionRejected Core が 401 または 403 を返した場合。
+     * @throws CoreUnavailable Core が応答しない、または応答の ID・権限が不正な場合。
+     */
     public UserPrincipal authenticate(String authorization) {
         try {
+            // 現在の有効性を確認するため、元の認証値を転送し、キャッシュの使用前に再検証を求める。
             SessionIdentity identity = client.get().uri("/internal/v1/auth/session")
                     .header(HttpHeaders.AUTHORIZATION, authorization)
                     .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                     .retrieve().body(SessionIdentity.class);
 
-            // Core の既存 userId 応答は通常ユーザーとして扱い、管理者権限は明示された場合だけ引き継ぐ。
+            // ID を確認してから権限を解釈する。旧応答の未指定の権限は通常ユーザーとして扱う。
             if (identity == null || identity.userId() == null || identity.userId() <= 0) {
                 throw new CoreUnavailable();
             }
@@ -55,6 +69,7 @@ public class CoreAccountClient implements AccountDirectory {
             return new UserPrincipal(identity.userId(), authority, identity.auditor());
 
         } catch (RestClientResponseException e) {
+            // Core が明示的に拒否した場合だけセッションの拒否として扱う。
             int status = e.getStatusCode().value();
             if (status == 401 || status == 403) {
                 throw new SessionRejected(status);
@@ -65,6 +80,7 @@ public class CoreAccountClient implements AccountDirectory {
         }
     }
 
+    /** 内部 ID でアカウントを照会する。未登録または別の ID を返す応答は依存先の異常として報告する。 */
     @Override
     public AccountIdentity getById(Long id) {
         AccountIdentity result = lookup("/internal/v1/accountbook/accounts/{id}", id);
@@ -74,6 +90,7 @@ public class CoreAccountClient implements AccountDirectory {
         return result;
     }
 
+    /** 公開 ID で照会し、未登録なら null を返す。応答の公開 ID が要求と異なる場合は CoreUnavailable を送出する。 */
     @Override
     public AccountIdentity findByPublicId(String publicId) {
         AccountIdentity result = lookup("/internal/v1/accountbook/accounts/by-public-id/{id}", publicId);
@@ -83,12 +100,18 @@ public class CoreAccountClient implements AccountDirectory {
         return result;
     }
 
+    /** Core で対象アカウントの状態を確認する。存在しないアカウントは false、検証不能な応答は CoreUnavailable として報告する。 */
     @Override
     public boolean isActive(long userId) {
         try {
             AccountStatus result = client.get().uri("/internal/v1/accountbook/accounts/{id}/status", userId)
                     .retrieve().body(AccountStatus.class);
-            if (result == null || result.userId() == null || result.userId() != userId || result.active() == null) {
+
+            // 応答を別アカウントに適用しないよう ID と状態を両方検証する。
+            if (result == null
+                    || result.userId() == null
+                    || result.userId() != userId
+                    || result.active() == null) {
                 throw new CoreUnavailable();
             }
             return result.active();
@@ -109,6 +132,8 @@ public class CoreAccountClient implements AccountDirectory {
     private AccountIdentity lookup(String path, Object value) {
         try {
             AccountIdentity identity = client.get().uri(path, value).retrieve().body(AccountIdentity.class);
+
+            // 404 以外では、照会の呼び出し元が使う識別項目が揃った場合にだけ応答を渡す。
             if (identity == null || identity.id() == null || identity.id() <= 0
                     || identity.publicId() == null || identity.username() == null) {
                 throw new CoreUnavailable();
