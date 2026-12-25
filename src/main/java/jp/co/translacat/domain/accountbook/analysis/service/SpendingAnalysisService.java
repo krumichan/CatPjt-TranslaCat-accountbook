@@ -34,14 +34,9 @@ public class SpendingAnalysisService {
         var snapshotAt = Instant.now();
         var prepared = snapshots.prepare(bookId, userId, request);
         var base = prepared.input();
-        var advice = history.previousAdvice(bookId, userId, base.periodStart());
-        var input = new AiRequest(base.periodType(), base.year(), base.month(), base.locale(), base.currencyCode(),
-                base.decimalPlaces(), base.periodStart(), base.periodEndExclusive(), base.totalExpense(),
-                base.transactionCount(), base.coverage(), base.previousPeriod(), base.comment(), base.transactions(),
-                base.quarter(), base.half(), base.historicalTransactions(), advice);
 
         // 지출이 없는 기간의 응답은 이미 계산할 수 있으므로 취소 검사와 외부 호출 비용을 발생시키기 전에 반환한다.
-        if (input.transactionCount() == 0) {
+        if (base.transactionCount() == 0) {
             String empty = switch (request.locale()) {
                 case "ja" -> "選択した期間に支出の記録がありません。";
                 case "en" -> "No expenses were recorded in this period.";
@@ -54,6 +49,12 @@ public class SpendingAnalysisService {
         if (!canCallProvider.getAsBoolean())
             throw new CancellationException();
 
+        // 실제로 모델을 호출할 때만 지난 조언을 원장 스냅샷과 결합한다.
+        var advice = history.previousAdvice(bookId, userId, base.periodStart());
+        var input = new AiRequest(base.periodType(), base.year(), base.month(), base.locale(), base.currencyCode(),
+                base.decimalPlaces(), base.periodStart(), base.periodEndExclusive(), base.totalExpense(),
+                base.transactionCount(), base.coverage(), base.previousPeriod(), base.comment(), base.transactions(),
+                base.quarter(), base.half(), base.historicalTransactions(), advice);
         AiResponse generated;
         try {
             generated = ai.callSpendingAnalysis(input);

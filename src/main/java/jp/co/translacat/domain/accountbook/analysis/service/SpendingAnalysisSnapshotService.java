@@ -40,7 +40,9 @@ public class SpendingAnalysisSnapshotService {
     }
     record Period(LocalDate start, LocalDate end) {}
     private record Candidate(long id, LocalDate date, int textCharacters) {}
-    private record Scan(String fingerprint, long count, BigDecimal total, List<Candidate> candidates) {}
+    private record Scan(String fingerprint, long count, BigDecimal total, List<Candidate> candidates,
+            Totals comparison) {}
+    private record PriorContext(Scan history, Totals previous) {}
 
     public SnapshotInfo current(Long bookId, Long userId, PeriodType type, int year, Integer month) {
         return current(bookId, userId, new Request(type, year, month, "ko", null));
@@ -52,11 +54,11 @@ public class SpendingAnalysisSnapshotService {
         var range = SpendingAnalysisPeriods.resolve(request);
         var period = new Period(range.start(), range.end());
         var scan = scan(bookId, period, request.periodType(), book.getCurrency().getCode(),
+                book.getCurrency().getDecimalPlaces(), false, null);
+        var prior = priorContext(bookId, period, request.periodType(), book.getCurrency().getCode(),
                 book.getCurrency().getDecimalPlaces(), false);
-        var previous = totals(bookId, previousStart(period, request.periodType()), period.start());
-        var history = scan(bookId, new Period(period.start().minusMonths(12), period.start()), PeriodType.YEARLY,
-                book.getCurrency().getCode(), book.getCurrency().getDecimalPlaces(), false);
-        return new SnapshotInfo(fingerprint(scan, previous, history), scan.count(), scan.total().toPlainString());
+        return new SnapshotInfo(fingerprint(scan, prior.previous(), prior.history()), scan.count(),
+                scan.total().toPlainString());
     }
 
     public Prepared prepare(Long bookId, Long userId, Request request) {
@@ -66,7 +68,7 @@ public class SpendingAnalysisSnapshotService {
         var period = new Period(range.start(), range.end());
         String currency = book.getCurrency().getCode();
         int decimals = book.getCurrency().getDecimalPlaces();
-        var scan = scan(bookId, period, request.periodType(), currency, decimals, true);
+        var scan = scan(bookId, period, request.periodType(), currency, decimals, true, null);
         var selected = new ArrayList<Candidate>();
         int characters = 0;
 
@@ -108,14 +110,14 @@ public class SpendingAnalysisSnapshotService {
                                                              : "TRANSACTION_LIMIT";
         var coverage = new Coverage(transactions.size(), scan.count(), partial, reason);
         var previousStart = previousStart(period, request.periodType());
-        var previous = totals(bookId, previousStart, period.start());
+        var prior = priorContext(bookId, period, request.periodType(), currency, decimals, true);
+        var previous = prior.previous();
         var previousPeriod =
                 new PreviousPeriod(previousStart, period.start(), previous.total().toPlainString(), previous.count(),
                         previous.count() > 0 && previous.total().signum() > 0
                                 && !period.end().isAfter(LocalDate.now(ZoneId.of("Asia/Seoul"))));
         // 선택 기간 앞의 12개월만 문맥으로 읽는다. 이후 거래를 앞선 달 분석에 넣지 않는다.
-        var history = scan(bookId, new Period(period.start().minusMonths(12), period.start()), PeriodType.YEARLY,
-                currency, decimals, true);
+        var history = prior.history();
         var historicalEvidence = loadHistory(bookId, history.candidates());
         var historicalTransactions =
                 historicalEvidence.entrySet()
@@ -136,6 +138,19 @@ public class SpendingAnalysisSnapshotService {
     }
 
     private record Totals(long count, BigDecimal total) {}
+
+    // 과거 12개월 안의 비교 구간은 같은 원장 순회에서 합산하고, 더 긴 사용자 지정 비교에만 별도 집계를 수행한다.
+    private PriorContext priorContext(Long bookId, Period period, PeriodType type, String currency, int decimals,
+            boolean sample) {
+        var first = period.start().minusMonths(12);
+        var comparisonStart = previousStart(period, type);
+        boolean covered = !comparisonStart.isBefore(first);
+        var history = scan(bookId, new Period(first, period.start()), PeriodType.YEARLY, currency, decimals, sample,
+                covered ? comparisonStart : null);
+        var comparison = covered ? history.comparison() : totals(bookId, comparisonStart, period.start());
+        return new PriorContext(history, comparison);
+    }
+
     private static String fingerprint(Scan scan, Totals previous, Scan history) {
         var digest = digest();
         addHash(digest, scan.fingerprint(), previous.count(), previous.total().toPlainString(), history.fingerprint());
@@ -179,7 +194,8 @@ public class SpendingAnalysisSnapshotService {
                             : Objects.requireNonNullElse(row.get(1, BigDecimal.class), BigDecimal.ZERO));
     }
 
-    private Scan scan(Long bookId, Period period, PeriodType type, String currency, int decimals, boolean sample) {
+    private Scan scan(Long bookId, Period period, PeriodType type, String currency, int decimals, boolean sample,
+            LocalDate comparisonStart) {
         var digest = digest();
         addHash(digest, bookId, period.start(), period.end(), currency, decimals);
         Map<Integer, PriorityQueue<Candidate>> buckets = new TreeMap<>();
@@ -187,6 +203,8 @@ public class SpendingAnalysisSnapshotService {
         long lastId = 0;
         long count = 0;
         BigDecimal total = BigDecimal.ZERO;
+        long comparedCount = 0;
+        BigDecimal comparedTotal = BigDecimal.ZERO;
         int quota = MAX_TRANSACTIONS;
 
         // 전체 거래를 제한된 크기의 tuple로 읽어 메모 수정도 감지하되 엔티티를 무제한 보관하지 않는다.
@@ -217,6 +235,10 @@ public class SpendingAnalysisSnapshotService {
                         row.get(accountBookTransaction.sourceType));
                 count++;
                 total = total.add(amount);
+                if (comparisonStart != null && !date.isBefore(comparisonStart)) {
+                    comparedCount++;
+                    comparedTotal = comparedTotal.add(amount);
+                }
                 if (!sample)
                     continue;
                 int textLength = 100;
@@ -235,6 +257,15 @@ public class SpendingAnalysisSnapshotService {
                     queue.add(candidate);
                 }
             }
+            if (rows.size() < PAGE_SIZE)
+                break;
+        }
+
+        // 현재 상태 확인은 근거 후보를 만들지 않으므로 월별 정렬과 후보 수 순회를 건너뛴다.
+        var comparison = new Totals(comparedCount, comparedTotal);
+        String fingerprint = HexFormat.of().formatHex(digest.digest());
+        if (!sample) {
+            return new Scan(fingerprint, count, total, List.of(), comparison);
         }
 
         // 월별 후보를 보존하고 문자/건수 한도 이내인 기간에는 전건을 포함한다.
@@ -249,7 +280,7 @@ public class SpendingAnalysisSnapshotService {
                     break;
             }
         }
-        return new Scan(HexFormat.of().formatHex(digest.digest()), count, total, candidates);
+        return new Scan(fingerprint, count, total, candidates, comparison);
     }
 
     static Period period(PeriodType type, int year, Integer month) {
