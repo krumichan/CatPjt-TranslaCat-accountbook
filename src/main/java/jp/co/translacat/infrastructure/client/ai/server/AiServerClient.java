@@ -7,6 +7,8 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryRegistry;
 import jp.co.translacat.domain.accountbook.analysis.dto.SpendingAnalysisDtos;
+import jp.co.translacat.domain.accountbook.analysis.service.SpendingCoachingTransition;
+import jp.co.translacat.domain.accountbook.transaction.receipt.service.ReceiptExtractionTransition;
 import jp.co.translacat.global.exception.AiServerCommunicationException;
 import jp.co.translacat.global.exception.BusinessException;
 import jp.co.translacat.infrastructure.client.ai.server.dto.AiReceiptAnalysisOptions;
@@ -39,6 +41,8 @@ public class AiServerClient implements AccountBookModel {
     private final ObjectMapper objectMapper;
     private final Retry receiptRetry;
     private final CircuitBreaker receiptCircuit;
+    private final SpendingCoachingTransition coaching;
+    private final ReceiptExtractionTransition receiptExtraction;
 
     @Value("${ai-server.url}") private String aiServerUrl;
 
@@ -48,13 +52,16 @@ public class AiServerClient implements AccountBookModel {
 
     @Value("${receipt-runtime.expected-source-fingerprint:}") private String expectedReceiptSourceFingerprint;
 
-    /** AI の既存経路に、サービスキーと上限付き HTTP タイムアウトを適用する。 */
+    /** AI の互換経路と移行経路を組み合わせ、既存の経路には従来のサービスキーと時間制限を適用する。 */
     public AiServerClient(ObjectMapper objectMapper, RetryRegistry retries, CircuitBreakerRegistry circuits,
-             @Value("${ai-server.api-key}") String apiKey) {
+            @Value("${ai-server.api-key}") String apiKey, SpendingCoachingTransition coaching,
+            ReceiptExtractionTransition receiptExtraction) {
         if (apiKey.isBlank()) {
             throw new IllegalArgumentException("AI API key is required");
         }
         this.objectMapper = objectMapper;
+        this.coaching = coaching;
+        this.receiptExtraction = receiptExtraction;
         receiptRetry = retries.retry("accountBookReceiptOcr");
         receiptCircuit = circuits.circuitBreaker("accountBookReceiptOcr");
         var transport = new SimpleClientHttpRequestFactory();
@@ -64,10 +71,17 @@ public class AiServerClient implements AccountBookModel {
     }
 
     /**
-     * 分析用 JSON を専用の時間上限で一度だけ送り、成功した上限内の応答を解析する。中断は呼び出しスレッドに引き継ぐ。
+     * 汎用モデルに適合する入力には家計簿の助言規則を適用し、対象外の入力は既存の分析 API に送る。
+     * 基準を超えた応答や失敗を呼び出し元に伝え、割り込み時はスレッドの状態を復元する。
      */
     @Override
     public SpendingAnalysisDtos.AiResponse callSpendingAnalysis(SpendingAnalysisDtos.AiRequest request) {
+        // 기능 전환과 요청 크기는 호출 전에 판정한다. 범용 경로가 시작된 뒤에는 기존 경로를 부르지 않는다.
+        return coaching.tryAnalyze(request).orElseGet(() -> callLegacySpendingAnalysis(request));
+    }
+
+    // 기존 AI 버전과 호환되는 업무 전용 분석 요청을 전송한다.
+    private SpendingAnalysisDtos.AiResponse callLegacySpendingAnalysis(SpendingAnalysisDtos.AiRequest request) {
         // 두 단계 의미 검토의 대기 예산은 이 기능에만 적용한다. 재시도는 하지 않는다.
         long started = System.nanoTime();
         String phase = "BUILD_REQUEST";
@@ -127,10 +141,18 @@ public class AiServerClient implements AccountBookModel {
         AiReceiptRuntimeIdentity preflight = callReceiptRuntimeIdentity();
         assertExpectedReceiptRuntime(preflight);
 
-        // 런타임을 확인한 뒤 동기 HTTP 변환기가 처리하는 multipart 본문을 한 번 조립한다.
-        MultiValueMap<String, HttpEntity<?>> body = receiptMultipartBody(file, options, traceId);
-
         try {
+            // 지원하는 OCR 요청만 가계부에서 판정한다. 앞뒤 런타임이 바뀌면 결과를 전달하지 않는다.
+            if (receiptExtraction.supports(file, options)) {
+                var result = receiptExtraction.analyze(file, options, traceId, preflight);
+                if (!sameReceiptRuntime(preflight, callReceiptRuntimeIdentity())) {
+                    throw new IllegalStateException("Receipt analysis runtime identity changed after preflight.");
+                }
+                return result;
+            }
+
+            // 기존 모드에서는 동기 multipart 본문을 한 번 조립해 같은 추적 ID로 전송한다.
+            MultiValueMap<String, HttpEntity<?>> body = receiptMultipartBody(file, options, traceId);
             AiReceiptAnalysisResponse response = postReceipt(url, body);
 
             // 追跡 ID を返さない従来応答には要求の ID を補う。残りの応答は事前に取得した稼働情報と照合する。

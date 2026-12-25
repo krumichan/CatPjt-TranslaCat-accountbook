@@ -29,6 +29,11 @@ accountbook:
     url: ${ACCOUNTBOOK_CORE_URL}
     api-key: ${ACCOUNTBOOK_CORE_API_KEY}
     deletion-api-key: ${ACCOUNTBOOK_CORE_DELETION_API_KEY:}
+  model-execution:
+    spending-enabled: ${ACCOUNTBOOK_GENERIC_SPENDING_ENABLED:false}
+    receipt-ocr-enabled: ${ACCOUNTBOOK_GENERIC_RECEIPT_OCR_ENABLED:false}
+    receipt-ocr-language: ${ACCOUNTBOOK_GENERIC_RECEIPT_OCR_LANGUAGE:en}
+    ocr-path: ${ACCOUNTBOOK_GENERIC_OCR_PATH:/api/v1/camera-translation/ocr}
 ai-server:
   url: ${ACCOUNTBOOK_AI_URL}
   api-key: ${ACCOUNTBOOK_AI_API_KEY}
