@@ -2,6 +2,9 @@ package jp.co.translacat.infrastructure.core;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import jp.co.translacat.domain.accountbook.common.account.AccountDirectory;
 import jp.co.translacat.domain.accountbook.common.account.AccountIdentity;
@@ -17,6 +20,7 @@ import org.springframework.web.client.RestClientResponseException;
 /** 共通認証とアカウント参照を Core の内部 HTTP 境界へ接続する。 */
 @Component
 public class CoreAccountClient implements AccountDirectory {
+    private static final int MAX_BATCH_SIZE = 100;
     private static final Set<String> AUTHORITIES = Set.of("ROLE_USER", "ROLE_ADMIN");
     private final RestClient client;
 
@@ -72,6 +76,53 @@ public class CoreAccountClient implements AccountDirectory {
             throw new CoreUnavailable();
         }
         return result;
+    }
+
+    /** ID を重複排除して一括照会する。旧 Core のルート未登録時は従来の単件照会を使う。 */
+    @Override
+    public Map<Long, AccountIdentity> getByIds(List<Long> userIds) {
+        var ids = userIds.stream().distinct().toList();
+        var identities = new HashMap<Long, AccountIdentity>();
+
+        // Core の要求上限に合わせて分割し、応答の欠落・重複・対象外の ID を拒否する。
+        for (int start = 0; start < ids.size(); start += MAX_BATCH_SIZE) {
+            var chunk = ids.subList(start, Math.min(ids.size(), start + MAX_BATCH_SIZE));
+            findBatch(chunk).forEach((id, identity) -> identities.put(id, identity));
+        }
+        return Map.copyOf(identities);
+    }
+
+    // 旧ルートへの互換フォールバックと、不完全な一括応答を区別する。
+    private Map<Long, AccountIdentity> findBatch(List<Long> ids) {
+        AccountIdentity[] result;
+        try {
+            result = client.get().uri(builder -> builder.path("/internal/v1/accountbook/accounts/0")
+                    .queryParam("ids", ids).build()).retrieve().body(AccountIdentity[].class);
+        } catch (RestClientResponseException error) {
+            int status = error.getStatusCode().value();
+            if (status == 404 || status == 405) {
+                var identities = new HashMap<Long, AccountIdentity>();
+                ids.forEach(id -> identities.put(id, getById(id)));
+                return identities;
+            }
+            throw new CoreUnavailable();
+        } catch (RestClientException error) {
+            throw new CoreUnavailable();
+        }
+
+        if (result == null || result.length != ids.size()) {
+            throw new CoreUnavailable();
+        }
+        Set<Long> requested = Set.copyOf(ids);
+        var identities = new HashMap<Long, AccountIdentity>();
+        for (var identity : result) {
+            if (identity == null || identity.id() == null || !requested.contains(identity.id())
+                    || identity.publicId() == null || identity.username() == null
+                    || identities.putIfAbsent(identity.id(), identity) != null) {
+                throw new CoreUnavailable();
+            }
+        }
+        return identities;
     }
 
     @Override

@@ -11,6 +11,7 @@ import jp.co.translacat.domain.accountbook.common.account.AccountIdentity;
 import jp.co.translacat.domain.accountbook.common.account.AccountDirectory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -24,15 +25,19 @@ public class AccountBookMemberService {
     private final AccountBookMemberRepository accountBookMemberRepository;
     private final AccountDirectory accounts;
     private final AccountBookWriteGuard writeGuard;
+    private final AccountBookMemberDirectoryQuery memberDirectoryQuery;
 
-    /** 帳簿の閲覧権限を確認してから、現在の会員の公開プロフィールを取得する。 */
+    /** 帳簿の閲覧権限を確認した会員を、帳簿の読み取り完了後に一括照会して元の順に返す。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<AccountBookMemberResponseDto> getMembers(Long accountBookId, Long userId) {
-        accountBookAccessService.getAccessibleAccountBook(accountBookId, userId);
-
-        return accountBookMemberRepository.findByAccountBook_IdAndDeletedFalseOrderByRoleAscIdAsc(accountBookId)
-                .stream()
-                .map(member -> AccountBookMemberResponseDto.from(
-                        member, accounts.getById(member.getUserId())))
+        var members = memberDirectoryQuery.load(accountBookId, userId);
+        var identities = accounts.getByIds(members.stream().map(AccountBookMemberDirectoryQuery.Member::userId)
+                .toList());
+        return members.stream().map(member -> {
+            var identity = identities.get(member.userId());
+            return new AccountBookMemberResponseDto(member.id(), member.userId(), identity.publicId(),
+                    identity.username(), member.role());
+        })
                 .toList();
     }
 
