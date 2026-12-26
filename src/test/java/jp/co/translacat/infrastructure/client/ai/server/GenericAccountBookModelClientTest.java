@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.net.InetSocketAddress;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -43,8 +42,9 @@ class GenericAccountBookModelClientTest {
         });
         server.start();
         try {
-            var url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
-            var client = new GenericAccountBookModelClient(mapper, url, "sample", "/api/v1/camera-translation/ocr");
+            var url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var client = new GenericAccountBookModelClient(mapper, url, "sample", "", "",
+                    "/api/v1/camera-translation/ocr", "/api/v1/account-book/receipts/runtime-identity");
 
             // 実行: 範囲内で一度ずつ呼び出し、上限超過は要求の作成時点で除外する。
             var bytes = client.prepare("trace-1", "verify_contract", "Extract a fact.",

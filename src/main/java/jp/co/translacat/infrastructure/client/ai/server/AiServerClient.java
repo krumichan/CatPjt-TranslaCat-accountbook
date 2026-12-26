@@ -44,21 +44,22 @@ public class AiServerClient implements AccountBookModel {
     private final SpendingCoachingTransition coaching;
     private final ReceiptExtractionTransition receiptExtraction;
 
-    @Value("${ai-server.url}") private String aiServerUrl;
-
-    @Value("${ai-server.api-key}") private String apiKey;
+    private final GenericAccountBookModelClient genericModel;
+    private final String aiServerUrl;
+    private final String apiKey;
 
     @Value("${receipt-runtime.expected-run-id:}") private String expectedReceiptRunId;
 
     @Value("${receipt-runtime.expected-source-fingerprint:}") private String expectedReceiptSourceFingerprint;
 
-    /** AI の互換経路と移行経路を組み合わせ、既存の経路には従来のサービスキーと時間制限を適用する。 */
+    /** 互換経路と移行経路を組み合わせる。接続設定がなくても家計簿の起動は続ける。 */
     public AiServerClient(ObjectMapper objectMapper, RetryRegistry retries, CircuitBreakerRegistry circuits,
-            @Value("${ai-server.api-key}") String apiKey, SpendingCoachingTransition coaching,
-            ReceiptExtractionTransition receiptExtraction) {
-        if (apiKey.isBlank()) {
-            throw new IllegalArgumentException("AI API key is required");
-        }
+            @Value("${ai-server.url:}") String aiServerUrl, @Value("${ai-server.api-key:}") String apiKey,
+            SpendingCoachingTransition coaching, ReceiptExtractionTransition receiptExtraction,
+            GenericAccountBookModelClient genericModel) {
+        this.aiServerUrl = aiServerUrl;
+        this.apiKey = apiKey;
+        this.genericModel = genericModel;
         this.objectMapper = objectMapper;
         this.coaching = coaching;
         this.receiptExtraction = receiptExtraction;
@@ -83,6 +84,7 @@ public class AiServerClient implements AccountBookModel {
     // 기존 AI 버전과 호환되는 업무 전용 분석 요청을 전송한다.
     private SpendingAnalysisDtos.AiResponse callLegacySpendingAnalysis(SpendingAnalysisDtos.AiRequest request) {
         // 두 단계 의미 검토의 대기 예산은 이 기능에만 적용한다. 재시도는 하지 않는다.
+        requireLegacy();
         long started = System.nanoTime();
         String phase = "BUILD_REQUEST";
         int upstreamStatus = 0;
@@ -136,22 +138,23 @@ public class AiServerClient implements AccountBookModel {
      * 画像と任意の OCR 設定を送って分析結果を返す。要求前後の稼働識別子が一致しない通常応答は通信例外に変換する。
      */
     public AiReceiptAnalysisResponse callReceiptAnalysis(MultipartFile file, AiReceiptAnalysisOptions options) {
-        String url = aiServerUrl + "/api/v1/account-book/receipts/analyze";
+        boolean generic = receiptExtraction.supports(file, options);
         String traceId = UUID.randomUUID().toString();
-        AiReceiptRuntimeIdentity preflight = callReceiptRuntimeIdentity();
+        AiReceiptRuntimeIdentity preflight = receiptRuntimeIdentity(generic);
         assertExpectedReceiptRuntime(preflight);
 
         try {
             // 지원하는 OCR 요청만 가계부에서 판정한다. 앞뒤 런타임이 바뀌면 결과를 전달하지 않는다.
-            if (receiptExtraction.supports(file, options)) {
+            if (generic) {
                 var result = receiptExtraction.analyze(file, options, traceId, preflight);
-                if (!sameReceiptRuntime(preflight, callReceiptRuntimeIdentity())) {
+                if (!sameReceiptRuntime(preflight, receiptRuntimeIdentity(true))) {
                     throw new IllegalStateException("Receipt analysis runtime identity changed after preflight.");
                 }
                 return result;
             }
 
             // 기존 모드에서는 동기 multipart 본문을 한 번 조립해 같은 추적 ID로 전송한다.
+            String url = aiServerUrl + "/api/v1/account-book/receipts/analyze";
             MultiValueMap<String, HttpEntity<?>> body = receiptMultipartBody(file, options, traceId);
             AiReceiptAnalysisResponse response = postReceipt(url, body);
 
@@ -202,19 +205,43 @@ public class AiServerClient implements AccountBookModel {
     }
 
     /**
-     * OCR の稼働 ID とソース指紋を取得する。欠落や上流障害は事前確認用の通信例外で通知する。
+     * モード指定なしの公開確認は既存の識別情報を返す。互換先が未構成の場合は、有効な汎用 OCR を使う。
+     * 未構成や欠落は従来と同じ事前確認の通信例外で通知する。
      */
     @Override
     public AiReceiptRuntimeIdentity callReceiptRuntimeIdentity() {
+        return receiptRuntimeIdentity(!legacyConfigured() && receiptExtraction.isEnabled());
+    }
+
+    // 実際に使う処理と同じ接続先で確認し、不完全な稼働情報のまま画像処理を開始しない。
+    private AiReceiptRuntimeIdentity receiptRuntimeIdentity(boolean generic) {
         try {
-            AiReceiptRuntimeIdentity identity =
-                    client.get().uri(aiServerUrl + "/api/v1/account-book/receipts/runtime-identity").retrieve().body(AiReceiptRuntimeIdentity.class);
-            if (identity == null || blank(identity.runId()) || blank(identity.sourceFingerprint()))
+            AiReceiptRuntimeIdentity identity;
+            if (generic) {
+                identity = genericModel.readReceiptRuntimeIdentity();
+            } else {
+                requireLegacy();
+                identity = client.get().uri(aiServerUrl + "/api/v1/account-book/receipts/runtime-identity")
+                        .retrieve().body(AiReceiptRuntimeIdentity.class);
+            }
+            if (identity == null || blank(identity.runId()) || blank(identity.sourceFingerprint())) {
                 throw new IllegalStateException("AI receipt runtime identity is incomplete.");
+            }
             return identity;
-        } catch (Exception e) {
-            throw new AiServerCommunicationException("AI Server Receipt Runtime Preflight Error", e);
+        } catch (Exception error) {
+            throw new AiServerCommunicationException("AI Server Receipt Runtime Preflight Error", error);
         }
+    }
+
+    // 機能を呼び出したときにだけ未構成を通知する。
+    private void requireLegacy() {
+        if (!legacyConfigured()) {
+            throw new IllegalStateException("Accountbook legacy AI is not configured");
+        }
+    }
+
+    private boolean legacyConfigured() {
+        return !aiServerUrl.isBlank() && !apiKey.isBlank();
     }
 
     // 設定済みの起動 ID とソース指紋だけを照合する。設定された期待値と一致しなければ OCR を開始しない。

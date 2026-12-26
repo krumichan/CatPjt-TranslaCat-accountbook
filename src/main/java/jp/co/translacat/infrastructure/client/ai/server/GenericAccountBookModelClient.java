@@ -3,6 +3,7 @@ package jp.co.translacat.infrastructure.client.ai.server;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jp.co.translacat.infrastructure.client.ai.server.dto.AiReceiptRuntimeIdentity;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -29,22 +30,48 @@ public class GenericAccountBookModelClient {
     private static final int MAX_MESSAGES = 30;
     private final RestClient client;
     private final ObjectMapper mapper;
+    private final RestClient identityClient;
     private final String ocrPath;
+    private final String runtimeIdentityPath;
+    private final String url;
+    private final String key;
 
-    /** 既存の AI 用サービスキーを各内部 API に送る。 */
-    public GenericAccountBookModelClient(ObjectMapper mapper, @Value("${ai-server.url}") URI url,
-            @Value("${ai-server.api-key}") String key,
-            @Value("${accountbook.model-execution.ocr-path:/api/v1/camera-translation/ocr}") String ocrPath) {
-        var transport = new SimpleClientHttpRequestFactory();
-        transport.setConnectTimeout(Duration.ofSeconds(10));
-        transport.setReadTimeout(Duration.ofSeconds(240));
-        if (!ocrPath.matches("/[A-Za-z0-9/_-]+") || ocrPath.startsWith("//")) {
-            throw new IllegalArgumentException("Invalid accountbook OCR path");
-        }
-        this.client = RestClient.builder().baseUrl(url.toString()).requestFactory(transport)
-                .defaultHeader("X-API-KEY", key).build();
+    /**
+     * 専用 URL・キーの指定がなければ従来の接続設定を使う。片側だけの指定では資格情報を混ぜない。
+     * 接続先と経路の検証は機能呼び出し時に行い、他の家計簿機能の起動を妨げない。
+     */
+    public GenericAccountBookModelClient(ObjectMapper mapper,
+            @Value("${ai-server.url:}") String legacyUrl,
+            @Value("${ai-server.api-key:}") String legacyKey,
+            @Value("${accountbook.model-execution.url:}") String dedicatedUrl,
+            @Value("${accountbook.model-execution.api-key:}") String dedicatedKey,
+            @Value("${accountbook.model-execution.ocr-path:/api/v1/camera-translation/ocr}") String ocrPath,
+            @Value("${accountbook.model-execution.receipt-runtime-identity-path:"
+                    + "/api/v1/account-book/receipts/runtime-identity}") String runtimeIdentityPath) {
+        this.client = client(Duration.ofSeconds(240));
+        this.identityClient = client(Duration.ofSeconds(60));
         this.mapper = mapper;
         this.ocrPath = ocrPath;
+        this.runtimeIdentityPath = runtimeIdentityPath;
+
+        // 片方の資格情報を別の接続先へ転送しない。
+        boolean dedicated = !dedicatedUrl.isBlank() || !dedicatedKey.isBlank();
+        this.url = dedicated ? dedicatedUrl : legacyUrl;
+        this.key = dedicated ? dedicatedKey : legacyKey;
+    }
+
+    /** 汎用処理と同じ接続先から稼働情報を読み、OCR 前後の照合に使う。 */
+    public AiReceiptRuntimeIdentity readReceiptRuntimeIdentity() {
+        return identityClient.get().uri(requestUri(runtimeIdentityPath)).header("X-API-KEY", key)
+                .retrieve().body(AiReceiptRuntimeIdentity.class);
+    }
+
+    // 前後確認には既存の待ち時間を維持し、OCR・モデルとは別の読み取り予算を適用する。
+    private static RestClient client(Duration readTimeout) {
+        var transport = new SimpleClientHttpRequestFactory();
+        transport.setConnectTimeout(Duration.ofSeconds(10));
+        transport.setReadTimeout(readTimeout);
+        return RestClient.builder().requestFactory(transport).build();
     }
 
     /** 既存の入力全体が汎用契約に収まる場合だけ、ネットワーク呼び出し前に要求を作る。 */
@@ -94,7 +121,8 @@ public class GenericAccountBookModelClient {
 
     // 中継先の状態と本文サイズを確認してから JSON を解釈する。外部の本文は上位エラーに含めない。
     private JsonNode post(String path, MediaType type, Object body) {
-        return client.post().uri(path).contentType(type).body(body).exchange((request, response) -> {
+        return client.post().uri(requestUri(path)).header("X-API-KEY", key)
+                .contentType(type).body(body).exchange((request, response) -> {
             if (response.getStatusCode().value() != 200) {
                 throw new IllegalStateException("Accountbook model execution HTTP " + response.getStatusCode().value());
             }
@@ -104,6 +132,27 @@ public class GenericAccountBookModelClient {
             }
             return mapper.readTree(bytes);
         });
+    }
+
+    // 機能を呼び出した時点でだけ設定を確認する。設定値はエラーメッセージに含めない。
+    private URI requestUri(String path) {
+        if (url.isBlank() || key.isBlank()) {
+            throw new IllegalStateException("Accountbook model execution is not configured");
+        }
+        if (!path.matches("/[A-Za-z0-9/_-]+") || path.startsWith("//")) {
+            throw new IllegalStateException("Invalid accountbook model path");
+        }
+        try {
+            var origin = URI.create(url);
+            if (origin.getHost() == null || origin.getUserInfo() != null || origin.getRawQuery() != null
+                    || origin.getRawFragment() != null
+                    || !("http".equalsIgnoreCase(origin.getScheme()) || "https".equalsIgnoreCase(origin.getScheme()))) {
+                throw new IllegalArgumentException();
+            }
+            return URI.create((url.endsWith("/") ? url.substring(0, url.length() - 1) : url) + path);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalStateException("Invalid accountbook model URL");
+        }
     }
 
     // 分割順を維持し、文字境界でサロゲート対を割らない。

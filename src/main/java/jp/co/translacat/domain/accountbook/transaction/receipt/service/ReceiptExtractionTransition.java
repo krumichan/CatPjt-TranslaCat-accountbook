@@ -89,6 +89,11 @@ public class ReceiptExtractionTransition {
                 Map.of("type", "array", "items", objectSchema(facts)))));
     }
 
+    /** 汎用 OCR を利用できる設定かを公開の稼働確認に伝える。 */
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     /** 互換 OCR の言語・画像形式・上限内で明示的に OCR_WITH_AI を選んだ要求だけを処理する。 */
     public boolean supports(MultipartFile file, AiReceiptAnalysisOptions options) {
         return enabled && options != null && "OCR_WITH_AI".equals(options.analysisMode())
