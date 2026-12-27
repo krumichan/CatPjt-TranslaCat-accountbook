@@ -103,6 +103,27 @@ public class AccountBookDeletionController {
                 : ResponseEntity.ok(result);
     }
 
+    /**
+     * Core の専用キーで完了済みの保管判断を一度取得する。判断がない旧操作は 404 を返す。
+     * 書き込みを停止した状態でも確認できる。
+     */
+    @GetMapping("/{userId}/{operationId}/archive-disposition")
+    public ResponseEntity<?> archiveDisposition(@PathVariable long userId, @PathVariable UUID operationId,
+            @RequestHeader(value = KEY, required = false) String supplied) {
+        ResponseEntity<?> denial = check(supplied, false);
+        if (denial != null) {
+            return denial;
+        }
+        if (userId <= 0) {
+            return error(HttpStatus.BAD_REQUEST, "INVALID_ACCOUNTBOOK_DELETION");
+        }
+
+        // 現行 ACK とは別の証跡を読み、共有口座の情報は認証済み Core にのみ返す。
+        var result = deletion.archiveDisposition(userId, operationId);
+        return result == null ? error(HttpStatus.NOT_FOUND, "ACCOUNTBOOK_ARCHIVE_DISPOSITION_NOT_FOUND")
+                : ResponseEntity.ok().header("Cache-Control", "no-store").body(result);
+    }
+
     /** 不正な UUID や日時は Core が再送内容を修正できるように 400 で返す。 */
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<?> malformed() {

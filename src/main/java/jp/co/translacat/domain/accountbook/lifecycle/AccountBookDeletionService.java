@@ -1,5 +1,8 @@
 package jp.co.translacat.domain.accountbook.lifecycle;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,14 +35,16 @@ public class AccountBookDeletionService {
     private final AccountBookWriteGuard guard;
     private final AccountDirectory accounts;
     private final TransactionTemplate tx;
+    private final ObjectMapper mapper;
 
     /** アカウントやセッションを複製せず、Core 照会とガケイボ専用トランザクションを使う。 */
     public AccountBookDeletionService(JdbcTemplate jdbc, AccountBookWriteGuard guard, AccountDirectory accounts,
-            PlatformTransactionManager transactions) {
+            PlatformTransactionManager transactions, ObjectMapper mapper) {
         this.jdbc = jdbc;
         this.guard = guard;
         this.accounts = accounts;
         this.tx = new TransactionTemplate(transactions);
+        this.mapper = mapper;
     }
 
     /**
@@ -69,6 +74,10 @@ public class AccountBookDeletionService {
             jdbc.queryForList("SELECT user_id FROM account_book_identity_guard WHERE 1=0");
             jdbc.queryForList("SELECT user_id FROM account_book_deletion_operation WHERE 1=0");
             jdbc.queryForList("SELECT account_book_id FROM account_book_closure WHERE 1=0");
+            jdbc.queryForList("""
+                    SELECT user_id, operation_id, requested_at_utc, decisions_json
+                    FROM account_book_archive_disposition WHERE 1=0
+                    """);
             return true;
         } catch (DataAccessException unavailable) {
             return false;
@@ -130,6 +139,9 @@ public class AccountBookDeletionService {
         }
         removePersonalReferences(userId);
         scrubAudit(userId, request);
+
+        // 旧保管側に必要な決定だけを同じトランザクションで保存する。
+        saveArchiveDisposition(userId, request, changes);
 
         // 後続の再送が最初の完了時刻を読み出せるよう、データと一緒に完了を保存する。
         Instant now = Instant.now();
@@ -276,6 +288,59 @@ public class AccountBookDeletionService {
                         + "<=? AND (" + identity + "=? OR " + identity + "=?)",
                 cutoff, auditIdentity, accountAudit);
     }
+
+    /**
+     * 完了が確定した同一 ID の判断だけを返す。旧版で完了した操作や保留中の操作には証跡を作らない。
+     */
+    public ArchiveDispositionProof archiveDisposition(long userId, UUID operationId) {
+        return jdbc.query("""
+                SELECT op.completed_at_utc, proof.requested_at_utc, proof.decisions_json
+                FROM account_book_deletion_operation op
+                JOIN account_book_archive_disposition proof
+                  ON proof.user_id=op.user_id AND proof.operation_id=op.operation_id
+                WHERE op.user_id=? AND op.operation_id=? AND op.completed_at_utc IS NOT NULL
+                """, (row, index) -> new ArchiveDispositionProof("accountbook-archive-disposition-v1", operationId, userId,
+                        Instant.parse(row.getString("requested_at_utc")),
+                        Instant.parse(row.getString("completed_at_utc")),
+                        readArchiveDecisions(row.getString("decisions_json"))),
+                userId, operationId.toString()).stream().findFirst().orElse(null);
+    }
+
+    // 帳簿番号・維持か閉鎖か・後継 ID のみ保持する。空のリストも明示的に記録する。
+    private void saveArchiveDisposition(long userId, Request request, List<BookChange> changes) {
+        var decisions = changes.stream().map(change -> new ArchiveBookDecision(
+                change.bookId(), change.successor() == null ? ArchiveAction.CLOSE : ArchiveAction.TRANSFER,
+                change.successor())).toList();
+        try {
+            jdbc.update("""
+                    INSERT INTO account_book_archive_disposition(user_id,operation_id,requested_at_utc,decisions_json)
+                    VALUES (?,?,?,?)
+                    """, userId, request.operationId().toString(), request.requestedAtUtc().toString(),
+                    mapper.writeValueAsString(decisions));
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalStateException("Cannot record accountbook archive disposition", invalid);
+        }
+    }
+
+    // 壊れた証跡を空の完了として返さない。
+    private List<ArchiveBookDecision> readArchiveDecisions(String json) {
+        try {
+            var decisions = mapper.readValue(json, new TypeReference<List<ArchiveBookDecision>>() {});
+            return List.copyOf(decisions);
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalStateException("Invalid accountbook archive disposition", invalid);
+        }
+    }
+
+    /** 旧保管側が採用できる帳簿別の判断。 */
+    public enum ArchiveAction { TRANSFER, CLOSE }
+
+    /** 後継 ID は TRANSFER にのみ含む。 */
+    public record ArchiveBookDecision(long bookId, ArchiveAction decision, Long successorId) {}
+
+    /** 合意した操作と時刻に結び付けた削除完了の証跡。 */
+    public record ArchiveDispositionProof(String version, UUID operationId, long userId, Instant requestedAtUtc,
+            Instant completedAtUtc, List<ArchiveBookDecision> books) {}
 
     // 一件の操作を読む。呼び出し元の対象アカウントロックがあれば再送と競合しない。
     private Operation find(long userId) {
