@@ -33,6 +33,13 @@ public class AccountBookDeletionService {
 
     private final JdbcTemplate jdbc;
     private final AccountBookWriteGuard guard;
+    private ReplicaCloseCheck replicaClose;
+
+    /** 本番では比較ビーンを配線する。未設定時は既存 V6 の処理だけを行う。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void installReplicaClose(ReplicaCloseCheck check) {
+        this.replicaClose = check;
+    }
     private final AccountDirectory accounts;
     private final TransactionTemplate tx;
     private final ObjectMapper mapper;
@@ -126,6 +133,12 @@ public class AccountBookDeletionService {
             }
         }
         if (pending) {
+            return result(userId, operation);
+        }
+
+        // 任意の比較を登録した操作は、閉鎖する全帳簿で確認が揃うまでここで止める。
+        if (replicaClose != null && !replicaClose.capture(userId, operation.id(), request.requestedAtUtc(),
+                changes.stream().filter(change -> change.successor() == null).map(BookChange::bookId).toList())) {
             return result(userId, operation);
         }
 
