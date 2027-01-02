@@ -29,6 +29,7 @@ accountbook:
     url: ${ACCOUNTBOOK_CORE_URL}
     api-key: ${ACCOUNTBOOK_CORE_API_KEY}
     deletion-api-key: ${ACCOUNTBOOK_CORE_DELETION_API_KEY:}
+    maintenance-directory: ${ACCOUNTBOOK_CORE_MAINTENANCE_DIRECTORY:}
   model-execution:
     spending-enabled: ${ACCOUNTBOOK_GENERIC_SPENDING_ENABLED:false}
     receipt-ocr-enabled: ${ACCOUNTBOOK_GENERIC_RECEIPT_OCR_ENABLED:false}
